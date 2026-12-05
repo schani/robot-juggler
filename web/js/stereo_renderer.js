@@ -180,24 +180,6 @@ export class JugglingStudioRenderer {
       this.scene.add(ring);
     }
 
-    // 3D Onboard Stereo Tracker Overlay
-    this.trackerGroup = new THREE.Group();
-    this.trackerGroup.visible = false;
-    this.trackerSpheres = [];
-    const trGeo = new THREE.SphereGeometry(0.044, 16, 12);
-    for (let i = 0; i < 5; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: BALL_TRAIL_COLORS[i],
-        wireframe: true,
-        transparent: true,
-        opacity: 0.92,
-      });
-      const m = new THREE.Mesh(trGeo, mat);
-      this.trackerGroup.add(m);
-      this.trackerSpheres.push(m);
-    }
-    this.scene.add(this.trackerGroup);
-
     this.trailGroup = new THREE.Group();
     this.scene.add(this.trailGroup);
 
@@ -207,7 +189,6 @@ export class JugglingStudioRenderer {
     this.headBodyId = -1;
     this.ballBodyIds = [];
     this.medBallBodyId = -1;
-    this.eyeLedMats = [];
     this.ballTrails = [];
     this.medTrail = null;
 
@@ -373,14 +354,13 @@ export class JugglingStudioRenderer {
 
       const lensGeo = new THREE.CylinderGeometry(0.008, 0.008, 0.010, 16);
       lensGeo.rotateZ(Math.PI / 2);
+      const ledMat = new THREE.MeshStandardMaterial({
+        color: 0x22d3ee,
+        emissive: 0x22d3ee,
+        emissiveIntensity: 1.4,
+        roughness: 0.2,
+      });
       for (const yOff of [0.078, -0.078]) {
-        const ledMat = new THREE.MeshStandardMaterial({
-          color: 0x22d3ee,
-          emissive: 0x22d3ee,
-          emissiveIntensity: 1.4,
-          roughness: 0.2,
-        });
-        this.eyeLedMats.push(ledMat);
         const lens = new THREE.Mesh(lensGeo, ledMat);
         lens.position.set(0.068, yOff, 0.140);
         this.bodyGroups[this.headBodyId].add(lens);
@@ -445,24 +425,6 @@ export class JugglingStudioRenderer {
       } else if (this.medTrail.pts.length > 0) {
         this.medTrail.pts.length = 0;
         this.medTrail.line.geometry.setDrawRange(0, 0);
-      }
-    }
-  }
-
-  updateTrackerOverlay(worldPts) {
-    for (let i = 0; i < 5; i++) {
-      this.trackerSpheres[i].position.set(worldPts[i][0], worldPts[i][1], worldPts[i][2]);
-    }
-  }
-
-  setBlindVisuals(blind) {
-    for (const m of this.eyeLedMats) {
-      if (blind) {
-        m.color.setHex(0xef4444);
-        m.emissive.setHex(0xef4444);
-      } else {
-        m.color.setHex(0x22d3ee);
-        m.emissive.setHex(0x22d3ee);
       }
     }
   }

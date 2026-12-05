@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Unitree G1 · 100% In-Browser 5-Ball Stereo Juggling</title>
-  <link rel="stylesheet" href="./styles.css?v=fullcol3" />
+  <title>Unitree G1 · 5-Ball Stereo Juggling</title>
+  <link rel="stylesheet" href="./styles.css?v=clean1" />
   <script type="importmap">
     {
       "imports": {
@@ -25,7 +25,7 @@
       <div class="loading-bar-track">
         <div id="loading-bar-fill" class="loading-bar-fill"></div>
       </div>
-      <div class="loading-note">100% Client-Side · MuJoCo WASM + WebGL Stereo + JS Neural Policy · Zero Backend</div>
+      <div class="loading-note">100% Client-Side · MuJoCo WASM + Stereo Vision + JS Neural Policy</div>
     </div>
   </div>
 
@@ -34,15 +34,13 @@
     <div class="brand-pill">
       <span id="conn-dot" class="status-dot connecting"></span>
       <div class="brand-text">
-        <div class="brand-title">UNITREE G1 · 5-BALL STEREO <span class="wasm-tag">100% WASM</span></div>
+        <div class="brand-title">UNITREE G1 · 5-BALL STEREO</div>
         <div class="brand-sub">
           <span id="hz-badge">0.0 Hz sim</span>
           <span class="sep">·</span>
           <span id="fps-badge">60 FPS</span>
           <span class="sep">·</span>
           <span id="step-ms-badge">0.0 ms/step</span>
-          <span class="sep">·</span>
-          <span id="seed-badge">Seed 4010</span>
         </div>
       </div>
     </div>
@@ -53,12 +51,6 @@
         <div class="stat-value-row">
           <span id="stat-catches" class="stat-value">0</span>
           <span id="stat-best" class="stat-sub">BEST 0</span>
-        </div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">THROWS</div>
-        <div class="stat-value-row">
-          <span id="stat-throws" class="stat-value">0</span>
         </div>
       </div>
       <div class="stat-card accent-purple">
@@ -76,27 +68,13 @@
         </div>
       </div>
     </div>
-
-    <div class="hud-right-actions">
-      <button id="btn-toggle-dock" class="icon-pill" title="Toggle Controls">Controls</button>
-    </div>
   </header>
 
-  <!-- Dynamic Event Banner (Hit Flash / Blinded / Episode End) -->
+  <!-- Dynamic Event Banner (Hit Flash / Episode End) -->
   <div id="event-banner" class="event-banner hidden"></div>
 
   <!-- Left Control Dock -->
   <aside id="control-dock" class="control-dock">
-    <section class="dock-section">
-      <div class="section-title">Scenario Presets</div>
-      <div class="preset-grid">
-        <button class="btn preset-btn active" data-preset="med32a">3.2 kg · Seed 4010</button>
-        <button class="btn preset-btn" data-preset="med32b">3.2 kg · Seed 4011</button>
-        <button class="btn preset-btn" data-preset="rand32">Random 3.2 kg</button>
-        <button class="btn preset-btn" data-preset="clean0">Clean 0 kg</button>
-      </div>
-    </section>
-
     <section class="dock-section">
       <div class="section-title">Simulation</div>
       <div class="row-2">
@@ -111,11 +89,6 @@
           <button class="seg-btn active" data-speed="1">1.0×</button>
         </div>
       </div>
-      <label class="toggle-row">
-        <span>Auto-Restart on End</span>
-        <input id="chk-autorestart" type="checkbox" checked />
-        <span class="switch"></span>
-      </label>
     </section>
 
     <section class="dock-section">
@@ -125,8 +98,8 @@
       </div>
       <input id="slider-mass" type="range" min="0" max="4.0" step="0.2" value="3.2" />
       <label class="toggle-row">
-        <span>Auto-Fire (360° every 1.1–1.7s)</span>
-        <input id="chk-automed" type="checkbox" checked />
+        <span>Auto-Fire</span>
+        <input id="chk-automed" type="checkbox" />
         <span class="switch"></span>
       </label>
       <div class="throw-grid">
@@ -141,25 +114,6 @@
     </section>
 
     <section class="dock-section">
-      <div class="section-title">Onboard Stereo Perception</div>
-      <button id="btn-blind" class="btn danger-toggle">
-        <span class="dot"></span>
-        <span id="blind-label">BLIND-EYE ABLATION: OFF</span>
-        <kbd>B</kbd>
-      </button>
-      <label class="toggle-row">
-        <span>3D Stereo Tracker Overlay <kbd>T</kbd></span>
-        <input id="chk-tracker" type="checkbox" />
-        <span class="switch"></span>
-      </label>
-      <label class="toggle-row">
-        <span>Ball Motion Trails <kbd>M</kbd></span>
-        <input id="chk-trails" type="checkbox" checked />
-        <span class="switch"></span>
-      </label>
-    </section>
-
-    <section class="dock-section">
       <div class="section-title">Camera</div>
       <div class="cam-grid">
         <button class="btn cam-btn active" data-cam="default">3/4 Orbit</button>
@@ -168,11 +122,6 @@
         <button class="btn cam-btn" data-cam="hands">Hands</button>
         <button class="btn cam-btn" data-cam="top">Top</button>
       </div>
-      <label class="toggle-row">
-        <span>Follow Robot Pelvis</span>
-        <input id="chk-follow" type="checkbox" checked />
-        <span class="switch"></span>
-      </label>
     </section>
   </aside>
 
@@ -187,9 +136,6 @@
       <div class="pip-divider"></div>
       <span class="eye-tag left">LEFT EYE</span>
       <span class="eye-tag right">RIGHT EYE</span>
-      <div id="pip-blind-mask" class="pip-blind-mask hidden">
-        <span>BLINDED · VISION = 0</span>
-      </div>
     </div>
   </div>
 
@@ -205,11 +151,11 @@
     <span class="sep">·</span>
     <span><kbd>Space</kbd> Hurl</span>
     <span class="sep">·</span>
-    <span><kbd>B</kbd> Blind</span>
-    <span class="sep">·</span>
     <span><kbd>P</kbd> Pause</span>
+    <span class="sep">·</span>
+    <span><kbd>R</kbd> Reset</span>
   </div>
 
-  <script type="module" src="./js/main.js?v=fullcol3"></script>
+  <script type="module" src="./js/main.js?v=clean2"></script>
 </body>
 </html>
