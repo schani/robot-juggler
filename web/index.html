@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Unitree G1 · 100% In-Browser 5-Ball Stereo Juggling</title>
+  <link rel="stylesheet" href="./styles.css?v=fullcol3" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.min.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="viewport"></div>
+
+  <!-- Loading Overlay -->
+  <div id="loading-overlay">
+    <div class="loading-card">
+      <div class="loading-spinner"></div>
+      <div class="loading-title">Booting In-Browser Robotics Engine</div>
+      <div id="loading-status" class="loading-status">Loading MuJoCo 4.0.1 WASM + neural policy…</div>
+      <div class="loading-bar-track">
+        <div id="loading-bar-fill" class="loading-bar-fill"></div>
+      </div>
+      <div class="loading-note">100% Client-Side · MuJoCo WASM + WebGL Stereo + JS Neural Policy · Zero Backend</div>
+    </div>
+  </div>
+
+  <!-- Top Telemetry HUD -->
+  <header class="hud-top">
+    <div class="brand-pill">
+      <span id="conn-dot" class="status-dot connecting"></span>
+      <div class="brand-text">
+        <div class="brand-title">UNITREE G1 · 5-BALL STEREO <span class="wasm-tag">100% WASM</span></div>
+        <div class="brand-sub">
+          <span id="hz-badge">0.0 Hz sim</span>
+          <span class="sep">·</span>
+          <span id="fps-badge">60 FPS</span>
+          <span class="sep">·</span>
+          <span id="step-ms-badge">0.0 ms/step</span>
+          <span class="sep">·</span>
+          <span id="seed-badge">Seed 4010</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="stats-strip">
+      <div class="stat-card accent-cyan">
+        <div class="stat-label">CATCHES</div>
+        <div class="stat-value-row">
+          <span id="stat-catches" class="stat-value">0</span>
+          <span id="stat-best" class="stat-sub">BEST 0</span>
+        </div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">THROWS</div>
+        <div class="stat-value-row">
+          <span id="stat-throws" class="stat-value">0</span>
+        </div>
+      </div>
+      <div class="stat-card accent-purple">
+        <div class="stat-label">MED HITS</div>
+        <div class="stat-value-row">
+          <span id="stat-hits" class="stat-value">0</span>
+          <span id="stat-imp" class="stat-sub">0.0 N·s</span>
+        </div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">TIME</div>
+        <div class="stat-value-row">
+          <span id="stat-time" class="stat-value">0.00</span>
+          <span class="stat-sub">s</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="hud-right-actions">
+      <button id="btn-toggle-dock" class="icon-pill" title="Toggle Controls">Controls</button>
+    </div>
+  </header>
+
+  <!-- Dynamic Event Banner (Hit Flash / Blinded / Episode End) -->
+  <div id="event-banner" class="event-banner hidden"></div>
+
+  <!-- Left Control Dock -->
+  <aside id="control-dock" class="control-dock">
+    <section class="dock-section">
+      <div class="section-title">Scenario Presets</div>
+      <div class="preset-grid">
+        <button class="btn preset-btn active" data-preset="med32a">3.2 kg · Seed 4010</button>
+        <button class="btn preset-btn" data-preset="med32b">3.2 kg · Seed 4011</button>
+        <button class="btn preset-btn" data-preset="rand32">Random 3.2 kg</button>
+        <button class="btn preset-btn" data-preset="clean0">Clean 0 kg</button>
+      </div>
+    </section>
+
+    <section class="dock-section">
+      <div class="section-title">Simulation</div>
+      <div class="row-2">
+        <button id="btn-pause" class="btn primary">Pause</button>
+        <button id="btn-reset" class="btn">Reset</button>
+      </div>
+      <div class="speed-row">
+        <span class="mini-label">Speed</span>
+        <div class="segmented">
+          <button class="seg-btn" data-speed="0.25">0.25×</button>
+          <button class="seg-btn" data-speed="0.5">0.5×</button>
+          <button class="seg-btn active" data-speed="1">1.0×</button>
+        </div>
+      </div>
+      <label class="toggle-row">
+        <span>Auto-Restart on End</span>
+        <input id="chk-autorestart" type="checkbox" checked />
+        <span class="switch"></span>
+      </label>
+    </section>
+
+    <section class="dock-section">
+      <div class="section-title">
+        <span>Medicine Ball Launcher</span>
+        <span id="mass-readout" class="mass-badge">3.2 kg</span>
+      </div>
+      <input id="slider-mass" type="range" min="0" max="4.0" step="0.2" value="3.2" />
+      <label class="toggle-row">
+        <span>Auto-Fire (360° every 1.1–1.7s)</span>
+        <input id="chk-automed" type="checkbox" checked />
+        <span class="switch"></span>
+      </label>
+      <div class="throw-grid">
+        <button class="btn throw-btn" data-dir="FRONT">Front <kbd>W</kbd></button>
+        <button class="btn throw-btn" data-dir="LEFT">Left <kbd>A</kbd></button>
+        <button class="btn throw-btn" data-dir="BACK">Back <kbd>S</kbd></button>
+        <button class="btn throw-btn" data-dir="RIGHT">Right <kbd>D</kbd></button>
+      </div>
+      <button id="btn-hurl-cam" class="btn hurl-btn">
+        Hurl From Camera <kbd>Space</kbd>
+      </button>
+    </section>
+
+    <section class="dock-section">
+      <div class="section-title">Onboard Stereo Perception</div>
+      <button id="btn-blind" class="btn danger-toggle">
+        <span class="dot"></span>
+        <span id="blind-label">BLIND-EYE ABLATION: OFF</span>
+        <kbd>B</kbd>
+      </button>
+      <label class="toggle-row">
+        <span>3D Stereo Tracker Overlay <kbd>T</kbd></span>
+        <input id="chk-tracker" type="checkbox" />
+        <span class="switch"></span>
+      </label>
+      <label class="toggle-row">
+        <span>Ball Motion Trails <kbd>M</kbd></span>
+        <input id="chk-trails" type="checkbox" checked />
+        <span class="switch"></span>
+      </label>
+    </section>
+
+    <section class="dock-section">
+      <div class="section-title">Camera</div>
+      <div class="cam-grid">
+        <button class="btn cam-btn active" data-cam="default">3/4 Orbit</button>
+        <button class="btn cam-btn" data-cam="front">Front</button>
+        <button class="btn cam-btn" data-cam="side">Side</button>
+        <button class="btn cam-btn" data-cam="hands">Hands</button>
+        <button class="btn cam-btn" data-cam="top">Top</button>
+      </div>
+      <label class="toggle-row">
+        <span>Follow Robot Pelvis</span>
+        <input id="chk-follow" type="checkbox" checked />
+        <span class="switch"></span>
+      </label>
+    </section>
+  </aside>
+
+  <!-- Bottom-Right Stereo Eyes Picture-in-Picture -->
+  <div class="stereo-pip">
+    <div class="pip-header">
+      <span class="pip-title">ONBOARD STEREO EYES</span>
+      <span class="pip-meta">256×256 · 148° · 15.6cm</span>
+    </div>
+    <div class="pip-frame">
+      <canvas id="stereo-canvas" width="256" height="128"></canvas>
+      <div class="pip-divider"></div>
+      <span class="eye-tag left">LEFT EYE</span>
+      <span class="eye-tag right">RIGHT EYE</span>
+      <div id="pip-blind-mask" class="pip-blind-mask hidden">
+        <span>BLINDED · VISION = 0</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bottom-Left Shortcut Hint -->
+  <div class="shortcut-bar">
+    <span>Drag: Orbit Juggler</span>
+    <span class="sep">·</span>
+    <span>Shift+Drag: Strafe</span>
+    <span class="sep">·</span>
+    <span>Scroll: Zoom</span>
+    <span class="sep">·</span>
+    <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Throw</span>
+    <span class="sep">·</span>
+    <span><kbd>Space</kbd> Hurl</span>
+    <span class="sep">·</span>
+    <span><kbd>B</kbd> Blind</span>
+    <span class="sep">·</span>
+    <span><kbd>P</kbd> Pause</span>
+  </div>
+
+  <script type="module" src="./js/main.js?v=fullcol3"></script>
+</body>
+</html>

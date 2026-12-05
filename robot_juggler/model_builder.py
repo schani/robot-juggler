@@ -487,30 +487,11 @@ def build_g1_juggling_xml(
     )
 
     # Exclude adjacent parent-grandchild collision between torso collar and articulated head_link
-    # AND exclude medicine ball from colliding with the 3 juggling balls and the robot's lower arms/hands
-    # (torso, pelvis, waist, shoulders/upper arms, hips, thighs, knees, ankles, head all take full impacts!)
+    # Keep only neck joint clearance exclude (med_ball collides physically with ALL arms, hands, torso, legs, and juggling balls!)
     contact = root.find("contact")
     if contact is None:
         contact = ET.SubElement(root, "contact")
     ET.SubElement(contact, "exclude", body1="torso_link", body2="head_link")
-    for i in range(n_balls):
-        ET.SubElement(contact, "exclude", body1="med_ball", body2=f"ball_{i}")
-    lower_arm_suffixes = (
-        "elbow_link",
-        "wrist_roll_link",
-        "wrist_pitch_link",
-        "wrist_yaw_link",
-        "hand_thumb_0_link",
-        "hand_thumb_1_link",
-        "hand_thumb_2_link",
-        "hand_middle_0_link",
-        "hand_middle_1_link",
-        "hand_index_0_link",
-        "hand_index_1_link",
-    )
-    for side in ("left", "right"):
-        for suf in lower_arm_suffixes:
-            ET.SubElement(contact, "exclude", body1="med_ball", body2=f"{side}_{suf}")
 
     # Remove stale keyframe (will compute exact juggling-ready pose dynamically and write cleanly)
     old_kf = root.find("keyframe")

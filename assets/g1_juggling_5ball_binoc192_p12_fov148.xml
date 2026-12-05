@@ -417,7 +417,7 @@
     </body>
     <body name="med_ball" pos="30.0 -30.0 0.11">
       <freejoint name="med_ball_joint" />
-      <geom name="med_ball_geom" type="sphere" size="0.11" mass="1.0" rgba="0.62 0.10 0.85 1" friction="0.7 0.01 0.002" solref="0.018 0.65" solimp="0.9 0.95 0.001" condim="3" />
+      <geom name="med_ball_geom" type="sphere" size="0.11" mass="1.0" rgba="0.62 0.10 0.85 1" friction="0.7 0.01 0.002" priority="1" solref="0.008 0.85" solimp="0.95 0.99 0.001" condim="3" />
       <geom name="med_ball_stripe" type="cylinder" size="0.1110 0.014" rgba="0.95 0.95 0.98 1" contype="0" conaffinity="0" mass="0" />
     </body>
   </worldbody>
@@ -484,32 +484,5 @@
   </sensor>
   <contact>
     <exclude body1="torso_link" body2="head_link" />
-    <exclude body1="med_ball" body2="ball_0" />
-    <exclude body1="med_ball" body2="ball_1" />
-    <exclude body1="med_ball" body2="ball_2" />
-    <exclude body1="med_ball" body2="ball_3" />
-    <exclude body1="med_ball" body2="ball_4" />
-    <exclude body1="med_ball" body2="left_elbow_link" />
-    <exclude body1="med_ball" body2="left_wrist_roll_link" />
-    <exclude body1="med_ball" body2="left_wrist_pitch_link" />
-    <exclude body1="med_ball" body2="left_wrist_yaw_link" />
-    <exclude body1="med_ball" body2="left_hand_thumb_0_link" />
-    <exclude body1="med_ball" body2="left_hand_thumb_1_link" />
-    <exclude body1="med_ball" body2="left_hand_thumb_2_link" />
-    <exclude body1="med_ball" body2="left_hand_middle_0_link" />
-    <exclude body1="med_ball" body2="left_hand_middle_1_link" />
-    <exclude body1="med_ball" body2="left_hand_index_0_link" />
-    <exclude body1="med_ball" body2="left_hand_index_1_link" />
-    <exclude body1="med_ball" body2="right_elbow_link" />
-    <exclude body1="med_ball" body2="right_wrist_roll_link" />
-    <exclude body1="med_ball" body2="right_wrist_pitch_link" />
-    <exclude body1="med_ball" body2="right_wrist_yaw_link" />
-    <exclude body1="med_ball" body2="right_hand_thumb_0_link" />
-    <exclude body1="med_ball" body2="right_hand_thumb_1_link" />
-    <exclude body1="med_ball" body2="right_hand_thumb_2_link" />
-    <exclude body1="med_ball" body2="right_hand_middle_0_link" />
-    <exclude body1="med_ball" body2="right_hand_middle_1_link" />
-    <exclude body1="med_ball" body2="right_hand_index_0_link" />
-    <exclude body1="med_ball" body2="right_hand_index_1_link" />
   </contact>
 </mujoco>
