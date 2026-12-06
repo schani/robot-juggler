@@ -13,10 +13,12 @@ import { PinholeStereoCamera } from './stereo_camera.js?v=mob13';
 import { JugglingStudioRenderer } from './stereo_renderer.js?v=mb1';
 import { JugglingSoundEngine } from './sound_engine.js?v=mb1';
 
-const BEST_STORAGE_KEY = 'g1_juggler_best_catches_v1';
+const BEST_STORAGE_KEY = 'g1_juggler_best_catches_v2';
 
 function loadBestCatches() {
   try {
+    // Clear legacy key that may hold pre-release test runs from development
+    window.localStorage.removeItem('g1_juggler_best_catches_v1');
     const raw = window.localStorage.getItem(BEST_STORAGE_KEY);
     const val = parseInt(raw, 10);
     return Number.isFinite(val) && val > 0 ? val : 0;
