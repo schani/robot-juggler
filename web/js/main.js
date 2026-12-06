@@ -11,7 +11,7 @@ import { G1WasmEnv } from './sim_env.js?v=mob13';
 import { RoleStudentPolicy } from './policy.js?v=mob13';
 import { PinholeStereoCamera } from './stereo_camera.js?v=mob13';
 import { JugglingStudioRenderer } from './stereo_renderer.js?v=mob13';
-import { JugglingSoundEngine } from './sound_engine.js?v=mob13';
+import { JugglingSoundEngine } from './sound_engine.js?v=aud1';
 
 const BEST_STORAGE_KEY = 'g1_juggler_best_catches_v1';
 
@@ -45,6 +45,8 @@ const dom = {
   statHits: document.getElementById('stat-hits'),
   statImp: document.getElementById('stat-imp'),
   statTime: document.getElementById('stat-time'),
+  btnAudioUnlock: document.getElementById('btn-audio-unlock'),
+  audioUnlockLabel: document.getElementById('audio-unlock-label'),
   eventBanner: document.getElementById('event-banner'),
   btnPause: document.getElementById('btn-pause'),
   btnReset: document.getElementById('btn-reset'),
@@ -399,6 +401,7 @@ function updateHud() {
   } else {
     b.classList.add('hidden');
   }
+  syncAudioUnlockUi();
 }
 
 function animate(now) {
@@ -471,23 +474,70 @@ function hurlFromCamera() {
   updateHud();
 }
 
-function bindUI() {
-  // Unlock Web Audio on the earliest gesture (click, key, touch, or scroll; touchend/click for iOS Safari)
-  const unlockOnce = () => {
-    if (sound && !sound.unlocked) {
-      sound.tryAutoUnlock();
+let earlyAudioUnlockBound = false;
+
+function syncAudioUnlockUi() {
+  if (!dom.btnAudioUnlock || !sound) return;
+  const show = sound.needsUnlock();
+  dom.btnAudioUnlock.classList.toggle('hidden', !show);
+  if (dom.audioUnlockLabel) {
+    const isTouch = sound.isIOS || Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    dom.audioUnlockLabel.textContent = isTouch ? 'Tap for Sound' : 'Click for Sound';
+  }
+}
+
+function installEarlyAudioUnlock() {
+  if (earlyAudioUnlockBound || !sound) return;
+  earlyAudioUnlockBound = true;
+
+  sound.onStateChange = () => {
+    syncAudioUnlockUi();
+  };
+
+  const onUserGesture = () => {
+    if (!sound) return;
+    if (sound.needsGestureKick()) {
+      sound.unlockFromGesture();
+      syncAudioUnlockUi();
     }
   };
-  window.addEventListener('pointerdown', unlockOnce, { passive: true });
-  window.addEventListener('keydown', unlockOnce, { passive: true });
-  window.addEventListener('touchstart', unlockOnce, { passive: true });
-  window.addEventListener('touchend', unlockOnce, { passive: true });
-  window.addEventListener('click', unlockOnce, { passive: true });
-  window.addEventListener('wheel', unlockOnce, { passive: true });
-  window.addEventListener('focus', unlockOnce, { passive: true });
+
+  // Capture-phase listeners run immediately from page boot (even during asset download)
+  // and synchronously before child click/pointer handlers. On iOS WebKit, touchend/pointerup/click
+  // are guaranteed valid user activation gestures; on desktop, pointerdown unlocks right on press.
+  const gestureEvents = sound.isIOS
+    ? ['touchend', 'pointerup', 'click', 'keydown']
+    : ['pointerdown', 'pointerup', 'mousedown', 'touchend', 'click', 'keydown'];
+  for (const evt of gestureEvents) {
+    window.addEventListener(evt, onUserGesture, { capture: true, passive: true });
+  }
+
+  if (dom.btnAudioUnlock) {
+    dom.btnAudioUnlock.addEventListener('click', () => {
+      if (!sound) return;
+      if (sound.muted) sound.setMuted(false);
+      sound.unlockFromGesture();
+      syncAudioUnlockUi();
+    });
+  }
+
+  window.addEventListener('focus', () => {
+    if (sound && sound.needsUnlock() && !sound.isIOS) {
+      sound.tryAutoUnlock();
+      syncAudioUnlockUi();
+    }
+  }, { passive: true });
+
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) unlockOnce();
+    if (sound) {
+      sound.handleVisibilityChange(!document.hidden);
+      syncAudioUnlockUi();
+    }
   });
+}
+
+function bindUI() {
+  installEarlyAudioUnlock();
 
   // Mobile slide-up control drawer & compact Eyes toggle
   const setMobileDockOpen = (open) => {
@@ -511,7 +561,10 @@ function bindUI() {
   }
   if (dom.btnMobileHurl) {
     dom.btnMobileHurl.addEventListener('click', () => {
-      unlockOnce();
+      if (sound && sound.needsUnlock()) {
+        sound.unlockFromGesture();
+        syncAudioUnlockUi();
+      }
       hurlFromCamera();
     });
   }
@@ -597,8 +650,9 @@ function bindUI() {
       updateHud();
     } else if (k === 'm') {
       if (sound) {
-        sound.unlock();
+        sound.unlockFromGesture();
         sound.setMuted(!sound.muted);
+        syncAudioUnlockUi();
       }
     } else if (k === 'r') {
       resetEpisode();
@@ -608,6 +662,13 @@ function bindUI() {
 
 async function main() {
   try {
+    // Initialize sound engine & early capture-phase gesture unlock BEFORE heavy asset downloads
+    sound = new JugglingSoundEngine();
+    installEarlyAudioUnlock();
+    if (!sound.isIOS) {
+      sound.tryAutoUnlock();
+    }
+
     setLoading(6, 'Fetching manifest, MuJoCo 4.0.1 WASM & neural weights…');
 
     const manifestResp = await fetch('./assets/policy_manifest.json?v=proc1', { cache: 'no-store' });
@@ -622,7 +683,6 @@ async function main() {
       setLoading(pct, label);
     };
 
-    sound = new JugglingSoundEngine();
     const stlBytesMap = new Map();
     const [mj, xmlText, weightsAb] = await Promise.all([
       loadMujoco().then((m) => { bump('MuJoCo 4.0.1 WASM ready'); return m; }),
@@ -670,8 +730,11 @@ async function main() {
         env.explodeProb = Math.min(1.0, Math.max(0.0, parsedProb));
       }
     }
-    // Try starting Web Audio immediately on load (succeeds automatically once browser trusts origin)
-    sound.tryAutoUnlock();
+    // Try starting Web Audio immediately on load (succeeds automatically on desktop once browser trusts origin)
+    if (!sound.isIOS) {
+      sound.tryAutoUnlock();
+    }
+    syncAudioUnlockUi();
     // Fresh random seed, 1.0 kg with Auto-Fire ON by default
     resetEpisode(1.0, true);
 

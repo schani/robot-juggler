@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>Unitree G1 · 5-Ball Stereo Juggling</title>
-  <link rel="stylesheet" href="./styles.css?v=mob16" />
+  <link rel="stylesheet" href="./styles.css?v=aud1" />
   <script type="importmap">
     {
       "imports": {
@@ -48,6 +48,14 @@
     </div>
 
     <div class="stats-strip">
+      <button id="btn-audio-unlock" class="audio-unlock-pill hidden" type="button" aria-label="Enable sound">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+          <line x1="23" y1="9" x2="17" y2="15"></line>
+          <line x1="17" y1="9" x2="23" y2="15"></line>
+        </svg>
+        <span id="audio-unlock-label">Tap for Sound</span>
+      </button>
       <div class="stat-card accent-cyan">
         <div class="stat-label">CATCHES</div>
         <div class="stat-value-row">
@@ -155,6 +163,6 @@
     <span><kbd>R</kbd> Reset</span>
   </div>
 
-  <script type="module" src="./js/main.js?v=mob17"></script>
+  <script type="module" src="./js/main.js?v=aud1"></script>
 </body>
 </html>

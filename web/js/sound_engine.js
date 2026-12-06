@@ -15,7 +15,46 @@
  */
 
 function clamp(v, lo, hi) {
+  if (!Number.isFinite(v)) return lo;
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+function detectIOS() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/iPad|iPhone|iPod/.test(ua)) return true;
+  return navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1;
+}
+
+/** Generate a valid 16-bit PCM mono silent WAV data URI at 44.1 kHz for iOS playback routing. */
+function makeSilentWavDataUri(sampleRate = 44100, durSec = 0.2) {
+  const numSamples = Math.max(1, Math.round(sampleRate * durSec));
+  const dataBytes = numSamples * 2;
+  const buf = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buf);
+  const writeStr = (off, str) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); // byte rate
+  view.setUint16(32, 2, true); // block align
+  view.setUint16(34, 16, true); // bits per sample
+  writeStr(36, 'data');
+  view.setUint32(40, dataBytes, true);
+  // Remaining bytes are already zero (16-bit signed PCM silence)
+  const bytes = new Uint8Array(buf);
+  const chunks = [];
+  for (let i = 0; i < bytes.length; i += 8192) {
+    chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + 8192)));
+  }
+  return `data:audio/wav;base64,${btoa(chunks.join(''))}`;
 }
 
 function jitter(pct = 0.08) {
@@ -63,6 +102,12 @@ export class JugglingSoundEngine {
     this._lastCatchMs = [0, 0];
     this._fallSpindownPlayed = false;
     this.onStateChange = null;
+    this.isIOS = detectIOS();
+    this._hasNativeAudioSession = false;
+    this._gestureKickDone = false;
+    this._silentAudio = null;
+    this._silentAudioActive = false;
+    this._clockWatchTimer = null;
 
     // Clank-O spatialized robot speech clips (binary power-of-two milestones + falling yells)
     this._voiceRawBytes = new Map();
@@ -76,6 +121,13 @@ export class JugglingSoundEngine {
     this._pendingSpeech = null;
     this._speechSeq = 0;
     this._explodedThisEpisode = false;
+
+    // Request iOS playback session early (before any AudioContext exists) so the
+    // hardware Silent/Ringer switch does not mute Web Audio.
+    this.configureAudioSession();
+    if (this.isIOS) {
+      this._prepareSilentHtmlAudio();
+    }
   }
 
   /** Preload Clank-O speech .mp3 clips (binary power-of-2 callouts + trailing fall yells). */
@@ -124,8 +176,31 @@ export class JugglingSoundEngine {
     }
   }
 
+  _decodeAudioBuffer(ab) {
+    if (!this.ctx || typeof this.ctx.decodeAudioData !== 'function') {
+      return Promise.reject(new Error('AudioContext unavailable'));
+    }
+    const copy = ab.slice(0);
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (fn) => (val) => {
+        if (settled) return;
+        settled = true;
+        fn(val);
+      };
+      try {
+        const ret = this.ctx.decodeAudioData(copy, done(resolve), done(reject));
+        if (ret && typeof ret.then === 'function') {
+          ret.then(done(resolve), done(reject));
+        }
+      } catch (err) {
+        done(reject)(err);
+      }
+    });
+  }
+
   _decodePendingVoices() {
-    if (!this.ctx || typeof this.ctx.decodeAudioData !== 'function' || this._voiceDecoding) return;
+    if (!this.isRunning() || typeof this.ctx.decodeAudioData !== 'function' || this._voiceDecoding) return;
     if (this._voiceRawBytes.size === 0) return;
     const missing = [...this._voiceRawBytes.entries()].filter(([k]) => !this._voiceBuffers.has(k));
     if (missing.length === 0) return;
@@ -133,7 +208,7 @@ export class JugglingSoundEngine {
     Promise.all(
       missing.map(async ([key, ab]) => {
         try {
-          const decoded = await this.ctx.decodeAudioData(ab.slice(0));
+          const decoded = await this._decodeAudioBuffer(ab);
           this._voiceBuffers.set(key, decoded);
         } catch (err) {
           console.warn('[Clank-O] Voice decode failed:', key, err);
@@ -203,8 +278,151 @@ export class JugglingSoundEngine {
     this._stopActiveSpeech(true);
   }
 
-  _ensureContext(customCtx = null) {
+  isRunning() {
+    return Boolean(this.ctx && this.ctx.state === 'running');
+  }
+
+  needsUnlock() {
+    return !this.isRunning();
+  }
+
+  needsGestureKick() {
+    if (this.needsUnlock()) return true;
+    if (this.isIOS && !this.muted && this._silentAudio && this._silentAudio.paused) return true;
+    return false;
+  }
+
+  /**
+   * Configure W3C / WebKit AudioSession to 'playback' so iOS ignores the hardware
+   * Ring/Silent mute switch for Web Audio (iOS 16.4+ Safari & WKWebView).
+   */
+  configureAudioSession() {
+    if (typeof navigator !== 'undefined' && navigator.audioSession) {
+      try {
+        if (navigator.audioSession.type !== 'playback') {
+          navigator.audioSession.type = 'playback';
+        }
+        this._hasNativeAudioSession = navigator.audioSession.type === 'playback';
+        return this._hasNativeAudioSession;
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  _prepareSilentHtmlAudio() {
+    if (this._silentAudio || typeof document === 'undefined' || typeof btoa !== 'function') return;
+    try {
+      const el = document.createElement('audio');
+      el.setAttribute('playsinline', '');
+      el.setAttribute('webkit-playsinline', '');
+      el.setAttribute('x-webkit-airplay', 'deny');
+      el.disableRemotePlayback = true;
+      el.preload = 'auto';
+      el.loop = true;
+      el.muted = false;
+      el.volume = 1.0;
+      el.src = makeSilentWavDataUri(44100, 0.2);
+      this._silentAudio = el;
+    } catch (_) {
+      this._silentAudio = null;
+    }
+  }
+
+  _startSilentHtmlAudio() {
+    if (!this.isIOS || this.muted) return;
+    if (!this._silentAudio) this._prepareSilentHtmlAudio();
+    if (!this._silentAudio) return;
+    try {
+      if (this._silentAudio.paused) {
+        const p = this._silentAudio.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            this._silentAudioActive = true;
+          }).catch(() => {});
+        } else {
+          this._silentAudioActive = true;
+        }
+      }
+    } catch (_) {}
+  }
+
+  _pauseSilentHtmlAudio() {
+    if (!this._silentAudio) return;
+    try {
+      if (!this._silentAudio.paused) {
+        this._silentAudio.pause();
+      }
+    } catch (_) {}
+  }
+
+  _syncRunningState() {
+    const running = this.isRunning();
+    const changed = this.unlocked !== running;
+    this.unlocked = running;
+    if (running) {
+      this._decodePendingVoices();
+    }
+    if (changed && this.onStateChange) {
+      this.onStateChange(running);
+    }
+    return running;
+  }
+
+  _verifyAudioClockTicking() {
+    if (!this.isIOS || !this.ctx || this.ctx.state !== 'running') return;
+    if (this._clockWatchTimer !== null) return;
+    const t0 = this.ctx.currentTime;
+    this._clockWatchTimer = setTimeout(() => {
+      this._clockWatchTimer = null;
+      if (!this.ctx || this.ctx.state !== 'running') return;
+      // Work around iOS WebKit bug where state reads 'running' but currentTime freezes after tab/app switch
+      if (Math.abs(this.ctx.currentTime - t0) < 1e-4 && typeof this.ctx.suspend === 'function') {
+        try {
+          this.ctx.suspend().then(() => {
+            if (this.ctx && this.ctx.state !== 'closed') {
+              return this.ctx.resume();
+            }
+          }).then(() => {
+            this._syncRunningState();
+          }).catch(() => {});
+        } catch (_) {}
+      }
+    }, 260);
+  }
+
+  _kickAndResumeContext() {
+    if (!this.ctx || this.ctx.state === 'closed') return;
+    if (this.ctx.state !== 'running' && typeof this.ctx.resume === 'function') {
+      try {
+        const p = this.ctx.resume();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            const running = this._syncRunningState();
+            if (running) {
+              this._gestureKickDone = true;
+              this._verifyAudioClockTicking();
+            }
+          }).catch(() => {});
+        }
+      } catch (_) {}
+    }
+    if ((!this._gestureKickDone || this.ctx.state !== 'running') && typeof this.ctx.createBufferSource === 'function') {
+      try {
+        const b = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
+        const s = this.ctx.createBufferSource();
+        s.buffer = b;
+        s.connect(this.ctx.destination);
+        s.start(0);
+        if (this.ctx.state === 'running') {
+          this._gestureKickDone = true;
+        }
+      } catch (_) {}
+    }
+  }
+
+  _ensureContext(customCtx = null, fromGesture = false) {
     if (!this.ctx) {
+      this.configureAudioSession();
       if (customCtx) {
         this.ctx = customCtx;
       } else {
@@ -212,59 +430,115 @@ export class JugglingSoundEngine {
         if (!AC) return false;
         this.ctx = new AC();
       }
+      if (fromGesture) {
+        // Trigger resume() + 1-sample kick immediately while gesture token is 0 ms old,
+        // before _buildGraph() generates procedural noise/gear buffers.
+        this._kickAndResumeContext();
+      }
       this._buildGraph();
-      this._decodePendingVoices();
       if (typeof this.ctx.addEventListener === 'function') {
         this.ctx.addEventListener('statechange', () => {
-          this.unlocked = this.ctx && this.ctx.state === 'running';
-          if (this.unlocked) this._decodePendingVoices();
-          if (this.onStateChange) this.onStateChange(this.unlocked);
+          this._syncRunningState();
         });
       }
     }
-    this.unlocked = this.ctx.state === 'running';
-    if (this.unlocked) this._decodePendingVoices();
+    this._syncRunningState();
     return true;
   }
 
-  /** Non-blocking attempt to start audio immediately on page load or first touch (iOS Safari safe). */
+  /**
+   * Non-interactive startup attempt (page load).
+   * Succeeds immediately on desktop browsers that trust the origin (Chrome MEI / Safari Allow Auto-Play).
+   * On iOS, defers AudioContext creation until a genuine user gesture so the context is born cleanly
+   * inside the gesture with the 'playback' audio session active.
+   */
   tryAutoUnlock() {
-    if (!this._ensureContext()) return false;
-    if (this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
+    this.configureAudioSession();
+    if (this.isIOS) {
+      return this._syncRunningState();
+    }
+    if (!this._ensureContext(null, false)) return false;
+    if (this.ctx.state !== 'running' && this.ctx.state !== 'closed' && typeof this.ctx.resume === 'function') {
       try {
-        this.ctx.resume().then(() => {
-          this.unlocked = this.ctx && this.ctx.state === 'running';
-          if (this.unlocked) this._decodePendingVoices();
-        }).catch(() => {});
+        const p = this.ctx.resume();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            this._syncRunningState();
+          }).catch(() => {});
+        }
       } catch (_) {}
     }
-    // Silent 1-sample buffer kick wakes iOS Safari hardware audio cleanly inside touch gestures
-    if (!this._iosKickPlayed && this.ctx && typeof this.ctx.createBufferSource === 'function') {
-      try {
-        const b = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
-        const s = this.ctx.createBufferSource();
-        s.buffer = b;
-        s.connect(this.ctx.destination);
-        s.start(0);
-        this._iosKickPlayed = true;
-      } catch (_) {}
+    return this._syncRunningState();
+  }
+
+  /**
+   * Synchronous user-gesture unlock (click, touchend, pointerup, keydown).
+   * Safe and reliable across iOS Safari, Chrome on iOS, in-app WKWebViews (including with
+   * hardware Silent Switch ON), and all desktop browsers.
+   */
+  unlockFromGesture() {
+    // 1. Force media playback session before creating/resuming AudioContext (bypasses iPhone silent switch)
+    this.configureAudioSession();
+    if (this.isIOS && !this.muted) {
+      this._startSilentHtmlAudio();
     }
-    this.unlocked = this.ctx.state === 'running';
-    return this.unlocked;
+
+    // 2. Create AudioContext synchronously inside user gesture if not yet created
+    //    (_ensureContext immediately calls _kickAndResumeContext when fromGesture=true)
+    const existed = Boolean(this.ctx);
+    if (!this._ensureContext(null, true)) return false;
+
+    // 3. If context already existed before this gesture, resume & kick now
+    if (existed) {
+      this._kickAndResumeContext();
+    }
+
+    const running = this._syncRunningState();
+    if (running) {
+      this._verifyAudioClockTicking();
+    }
+    return running;
+  }
+
+  handleVisibilityChange(visible) {
+    if (!visible) {
+      this._pauseSilentHtmlAudio();
+      return;
+    }
+    this.configureAudioSession();
+    if (this.isIOS && this._silentAudioActive && !this.muted) {
+      this._startSilentHtmlAudio();
+    }
+    if (!this.ctx || this.ctx.state === 'closed') return;
+    if (this.ctx.state !== 'running' && typeof this.ctx.resume === 'function') {
+      try {
+        const p = this.ctx.resume();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            this._syncRunningState();
+          }).catch(() => {});
+        }
+      } catch (_) {}
+    } else if (this.isIOS) {
+      this._verifyAudioClockTicking();
+    }
   }
 
   async unlock(customCtx = null) {
+    this.configureAudioSession();
+    if (this.isIOS && !this.muted) {
+      this._startSilentHtmlAudio();
+    }
     if (!this._ensureContext(customCtx)) return false;
-    if (this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
+    if (this.ctx.state !== 'running' && this.ctx.state !== 'closed' && typeof this.ctx.resume === 'function') {
       try {
         await this.ctx.resume();
       } catch (_) {
+        this._syncRunningState();
         return false;
       }
     }
-    this.unlocked = this.ctx.state === 'running';
-    if (this.onStateChange) this.onStateChange(this.unlocked);
-    return this.unlocked;
+    return this._syncRunningState();
   }
 
   _makeHertzBuffer(durSec, roughness = 0.35, polar = 0.85) {
@@ -620,6 +894,11 @@ export class JugglingSoundEngine {
     this.muted = Boolean(muted);
     if (this.ctx && this.masterGain) {
       this.masterGain.gain.setTargetAtTime(this.muted ? 0.0 : this.volume, this.ctx.currentTime, 0.02);
+    }
+    if (this.muted) {
+      this._pauseSilentHtmlAudio();
+    } else if (this.isIOS && this.isRunning()) {
+      this._startSilentHtmlAudio();
     }
   }
 
@@ -1571,7 +1850,7 @@ export class JugglingSoundEngine {
       const raw = this._voiceRawBytes.get(key);
       if (raw && typeof this.ctx.decodeAudioData === 'function') {
         this._pendingSpeech = { category, seq };
-        this.ctx.decodeAudioData(raw.slice(0)).then((decoded) => {
+        this._decodeAudioBuffer(raw).then((decoded) => {
           this._voiceBuffers.set(key, decoded);
           if (this._speechSeq !== seq) return;
           this._pendingSpeech = null;
@@ -1628,7 +1907,7 @@ export class JugglingSoundEngine {
 
   /** Dispatch physical audio events produced by a 50 Hz MuJoCo step. */
   processEvents(events, simSpeed, camera) {
-    if (!events || !events.length || !this.unlocked || this.muted || !this.ctx || this.ctx.state !== 'running') {
+    if (!events || !events.length || this.muted || !this.isRunning()) {
       return;
     }
     const sp = 0.76 + 0.24 * simSpeed;
