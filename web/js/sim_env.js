@@ -8,7 +8,7 @@
  */
 
 export const BALL_RADIUS = 0.0335;
-export const MED_BALL_RADIUS = 0.11;
+export const MED_BALL_RADIUS = 0.12;
 
 class SeededRNG {
   constructor(seed = 2504) {
@@ -996,7 +996,10 @@ export class G1WasmEnv {
         this._launchMedBall(true);
       } else if (this._medActive) {
         this._medFlightT += this.dt;
-        const parkT = Math.min(1.05, Math.max(0.80, this.medBallInterval[1]));
+        // Let manual throws rest slumped on the floor longer; keep auto-fire cadence crisp!
+        const parkT = this.autoMed
+          ? Math.min(1.05, Math.max(0.80, this.medBallInterval[1]))
+          : 2.60;
         if (this._medFlightT >= parkT) {
           const wasSolid = this._medHitThisThrow;
           this._parkMedBall();
@@ -1139,11 +1142,11 @@ export class G1WasmEnv {
       this._prevBallHand[i] = hNow;
     }
 
-    // Medicine ball slamming robot torso/arms/legs -> heavy thump + a couple of sparks from a closeby joint!
-    if (medPeakForce > 45.0 && this._medHitAudioCd <= 0 && this._medQposAdr >= 0) {
+    // Medicine ball slamming robot torso/arms/legs -> heavy dead-blow thump + sparks from a closeby joint!
+    if (medPeakForce > 32.0 && this._medHitAudioCd <= 0 && this._medQposAdr >= 0) {
       const qa = this._medQposAdr;
       const mx = this.data.qpos[qa], my = this.data.qpos[qa + 1], mz = this.data.qpos[qa + 2];
-      const medInten = clamp(medPeakForce / 520.0, 0.32, 1.0);
+      const medInten = clamp(medPeakForce / 225.0, 0.36, 1.0);
       this.audioEvents.push({
         type: 'medhit',
         intensity: medInten,

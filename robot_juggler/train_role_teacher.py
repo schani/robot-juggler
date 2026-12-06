@@ -289,21 +289,51 @@ class BallDelayMatcher:
     def make_actor_critic_obs(self, critic_obs: np.ndarray) -> np.ndarray:
         out = critic_obs.copy()
         if self.use_ar1:
-            # Perturb body_29 [147:176] with exact measured AR(1) tracker residuals
-            out[:, 147:176] += self.e_body
-            qn = np.linalg.norm(out[:, 148:152], axis=-1, keepdims=True) + 1e-8
-            out[:, 148:152] /= qn
-            e_pl = self.e_body[:, 17:20]
-            e_pr = self.e_body[:, 23:26]
+            # Rotate heading-frame AR(1) residuals into world frame so extract_role_obs(..., se2_invariant=True)
+            # recovers the exact heading-frame tracker residuals regardless of 360-deg robot yaw!
+            q = out[:, 148:152]
+            qn = np.linalg.norm(q, axis=-1, keepdims=True) + 1e-8
+            q = q / qn
+            qw, qx, qy, qz = q[:, 0], q[:, 1], q[:, 2], q[:, 3]
+            yaw = np.arctan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
+            cy, sy = np.cos(yaw), np.sin(yaw)
+            ch, sh = np.cos(0.5 * yaw), np.sin(0.5 * yaw)
+
+            def _to_world(v: np.ndarray) -> np.ndarray:
+                wx = cy * v[..., 0] - sy * v[..., 1]
+                wy = sy * v[..., 0] + cy * v[..., 1]
+                return np.stack([wx, wy, v[..., 2]], axis=-1)
+
+            # Pelvis height p_z
+            out[:, 147] += self.e_body[:, 0]
+            # Perturb q_local (roll/pitch only, preserving exact world yaw!)
+            ql_w = ch * qw + sh * qz + self.e_body[:, 1]
+            ql_x = ch * qx + sh * qy + self.e_body[:, 2]
+            ql_y = ch * qy - sh * qx + self.e_body[:, 3]
+            ql_n = np.sqrt(ql_w * ql_w + ql_x * ql_x + ql_y * ql_y) + 1e-8
+            ql_w, ql_x, ql_y = ql_w / ql_n, ql_x / ql_n, ql_y / ql_n
+            # Re-apply +yaw: [ch, 0, 0, +sh] * [ql_w, ql_x, ql_y, 0]
+            out[:, 148] = ch * ql_w
+            out[:, 149] = ch * ql_x - sh * ql_y
+            out[:, 150] = ch * ql_y + sh * ql_x
+            out[:, 151] = sh * ql_w
+
+            # Rotate the 8 body 3-vectors [152:176] from heading frame to world frame
+            for k in range(8):
+                s0 = 152 + 3 * k
+                out[:, s0 : s0 + 3] += _to_world(self.e_body[:, 5 + 3 * k : 8 + 3 * k])
+
+            e_pl_w = _to_world(self.e_body[:, 17:20])
+            e_pr_w = _to_world(self.e_body[:, 23:26])
             for bi in range(self.num_balls):
                 off = 176 + 18 * bi
                 active = (out[:, off] > 0.5).astype(np.float32)[:, None]
-                dp = self.e_bpos[:, bi, :] * active
-                dv = self.e_bvel[:, bi, :] * active
-                out[:, off + 1 : off + 4] += dp
-                out[:, off + 4 : off + 7] += dv
-                out[:, off + 7 : off + 10] += dp - e_pl * active
-                out[:, off + 10 : off + 13] += dp - e_pr * active
+                dp_w = _to_world(self.e_bpos[:, bi, :]) * active
+                dv_w = _to_world(self.e_bvel[:, bi, :]) * active
+                out[:, off + 1 : off + 4] += dp_w
+                out[:, off + 4 : off + 7] += dv_w
+                out[:, off + 7 : off + 10] += dp_w - e_pl_w * active
+                out[:, off + 10 : off + 13] += dp_w - e_pr_w * active
             return out
         out[:, 176 : self.ball_end] = self.vis_balls
         return out
@@ -416,6 +446,7 @@ def evaluate_role_teacher(
     ball_delay_stride: int = 2,
     tracker_noise_npz: str = "",
     tracker_noise_scale: float = 1.0,
+    med_mode: str = "core",
 ) -> dict[str, float]:
     model.eval()
     env = G1JugglingEnv(
@@ -428,6 +459,7 @@ def evaluate_role_teacher(
         xml_path=xml_path,
         med_ball_mass=med_ball_mass,
         med_ball_interval=med_ball_interval,
+        med_mode=med_mode,
         active_balls=active_balls,
         seed=seed,
     )
@@ -569,6 +601,11 @@ def train(args: argparse.Namespace) -> None:
     med_interval = (float(args.med_interval_min), float(args.med_interval_max))
     xml_path = args.xml if args.xml else None
     active_balls = int(args.active_balls) if args.active_balls > 0 else None
+    if args.mass_mix:
+        env_masses: float | list[float] = [float(x) for x in args.mass_mix.split(",")]
+        assert len(env_masses) == args.num_envs, "--mass-mix length must match --num-envs"
+    else:
+        env_masses = args.med_ball_mass
     vec_env = SubprocJugglingVecEnv(
         num_envs=args.num_envs,
         stage=args.stage,
@@ -577,8 +614,9 @@ def train(args: argparse.Namespace) -> None:
         render_vision=False,
         sensor_noise=True,
         xml_path=xml_path,
-        med_ball_mass=args.med_ball_mass,
+        med_ball_mass=env_masses,
         med_ball_interval=med_interval,
+        med_mode=args.med_mode,
         active_balls=active_balls,
         base_seed=args.seed,
     )
@@ -691,6 +729,45 @@ def train(args: argparse.Namespace) -> None:
     best_eval_score = -1e9
     metrics_file = run_dir / "metrics.jsonl"
 
+    eval_secs = float(args.eval_seconds) if args.eval_seconds > 0.0 else float(args.episode_seconds)
+    # Baseline eval @ upd 0 so best_eval_score starts from the true resumed baseline!
+    ev0 = evaluate_role_teacher(
+        model, stage=args.stage, device=device, num_episodes=16, seed=5000,
+        med_ball_mass=args.med_ball_mass,
+        med_ball_interval=med_interval,
+        episode_seconds=eval_secs,
+        xml_path=xml_path,
+        active_balls=active_balls,
+        ball_delay_match=args.ball_delay_match,
+        ball_noise_pos=args.ball_noise_pos,
+        ball_noise_vel=args.ball_noise_vel,
+        ball_delay_stride=args.ball_delay_stride,
+        tracker_noise_npz=args.tracker_noise_npz,
+        tracker_noise_scale=args.tracker_noise_scale,
+        med_mode=args.med_mode,
+    )
+    best_eval_score = ev0["eval_return"] + 150.0 * ev0["eval_cascade"] + 60.0 * ev0["eval_min_catches"]
+    print(
+        f"  [ROLE-TEACHER INIT @ {global_step:,}] "
+        f"ret={ev0['eval_return']:+.1f} len={ev0['eval_len']:.1f} "
+        f"thr={ev0['eval_throws']:.2f} cat={ev0['eval_catches']:.2f} "
+        f"min/max_cat={ev0['eval_min_catches']:.0f}/{ev0['eval_max_catches']:.0f} "
+        f"med_hits={ev0['eval_med_hits']:.2f} fall={ev0['eval_fall_rate']:.2f}",
+        flush=True,
+    )
+    torch.save(
+        {
+            "model": model.state_dict(),
+            "global_step": global_step,
+            "stage": args.stage,
+            "arch": "RoleTeacherAC",
+            "se2_invariant": model.se2_invariant,
+            "args": vars(args),
+            "eval": ev0,
+        },
+        ckpt_dir / f"best_stage{args.stage}.pt",
+    )
+
     try:
         while global_step < args.total_steps:
             update_idx += 1
@@ -801,30 +878,37 @@ def train(args: argparse.Namespace) -> None:
 
                     optimizer.zero_grad(set_to_none=True)
                     critic_optimizer.zero_grad(set_to_none=True)
-                    (pg_loss - args.ent_coef * ent.mean() + args.vf_coef * vf_loss).backward()
-                    nn.utils.clip_grad_norm_(actor_all, args.max_grad_norm)
-                    nn.utils.clip_grad_norm_(critic_params, 2.0)
-                    optimizer.step()
-                    critic_optimizer.step()
+                    warmup_critic = update_idx <= args.critic_warmup_updates
+                    if warmup_critic:
+                        (args.vf_coef * vf_loss).backward()
+                        nn.utils.clip_grad_norm_(critic_params, 2.0)
+                        critic_optimizer.step()
+                    else:
+                        (pg_loss - args.ent_coef * ent.mean() + args.vf_coef * vf_loss).backward()
+                        nn.utils.clip_grad_norm_(actor_all, args.max_grad_norm)
+                        nn.utils.clip_grad_norm_(critic_params, 2.0)
+                        optimizer.step()
+                        critic_optimizer.step()
                     with torch.no_grad():
-                        model.action_log_std.clamp_(float(np.log(0.03)), float(np.log(0.25)))
+                        model.action_log_std.clamp_(float(np.log(0.015)), float(np.log(0.25)))
                         approx_kl = ((ratio - 1.0) - log_ratio).mean().item()
                     vf_losses.append(vf_loss.item())
                     kl_vals.append(approx_kl)
                     epoch_kls.append(approx_kl)
-                if epoch_kls and float(np.mean(epoch_kls)) > args.target_kl * 2.5:
+                if (update_idx > args.critic_warmup_updates) and epoch_kls and float(np.mean(epoch_kls)) > args.target_kl * 2.5:
                     early_stop = True
 
             mean_kl = float(np.mean(kl_vals)) if kl_vals else 0.0
-            cur_lr = optimizer.param_groups[0]["lr"]
-            if mean_kl > args.target_kl * 1.6:
-                new_lr = max(1.5e-5, cur_lr * 0.85)
-                optimizer.param_groups[0]["lr"] = new_lr
-                optimizer.param_groups[1]["lr"] = new_lr * 3.0
-            elif mean_kl < args.target_kl * 0.5:
-                new_lr = min(3e-4, cur_lr * 1.08)
-                optimizer.param_groups[0]["lr"] = new_lr
-                optimizer.param_groups[1]["lr"] = new_lr * 3.0
+            if update_idx > args.critic_warmup_updates:
+                cur_lr = optimizer.param_groups[0]["lr"]
+                if mean_kl > args.target_kl * 1.6:
+                    new_lr = max(4e-6, cur_lr * 0.85)
+                    optimizer.param_groups[0]["lr"] = new_lr
+                    optimizer.param_groups[1]["lr"] = new_lr * 3.0
+                elif mean_kl < args.target_kl * 0.5:
+                    new_lr = min(3e-4, cur_lr * 1.08)
+                    optimizer.param_groups[0]["lr"] = new_lr
+                    optimizer.param_groups[1]["lr"] = new_lr * 3.0
 
             model.role_rms.update(t_role)
             model.obs_rms.update(t_crit)
@@ -862,10 +946,10 @@ def train(args: argparse.Namespace) -> None:
 
             if update_idx % args.eval_every == 0:
                 ev = evaluate_role_teacher(
-                    model, stage=args.stage, device=device, num_episodes=10, seed=100 + update_idx,
+                    model, stage=args.stage, device=device, num_episodes=16, seed=5000,
                     med_ball_mass=args.med_ball_mass,
                     med_ball_interval=med_interval,
-                    episode_seconds=args.episode_seconds,
+                    episode_seconds=eval_secs,
                     xml_path=xml_path,
                     active_balls=active_balls,
                     ball_delay_match=args.ball_delay_match,
@@ -874,6 +958,7 @@ def train(args: argparse.Namespace) -> None:
                     ball_delay_stride=args.ball_delay_stride,
                     tracker_noise_npz=args.tracker_noise_npz,
                     tracker_noise_scale=args.tracker_noise_scale,
+                    med_mode=args.med_mode,
                 )
                 print(
                     f"  [ROLE-TEACHER EVAL @ {global_step:,}] "
@@ -921,12 +1006,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--num-minibatches", type=int, default=8)
     p.add_argument("--ppo-epochs", type=int, default=4)
     p.add_argument("--episode-seconds", type=float, default=12.0)
+    p.add_argument("--eval-seconds", type=float, default=0.0, help="Optional eval episode duration (default: same as --episode-seconds)")
     p.add_argument("--total-steps", type=int, default=30_000_000)
     p.add_argument("--lr", type=float, default=1.0e-4)
     p.add_argument("--target-kl", type=float, default=0.065)
     p.add_argument("--gamma", type=float, default=0.992)
     p.add_argument("--gae-lambda", type=float, default=0.95)
     p.add_argument("--clip-eps", type=float, default=0.2)
+    p.add_argument("--critic-warmup-updates", type=int, default=0, help="Updates to train only critic_net before actor updates")
     p.add_argument("--vf-coef", type=float, default=0.5)
     p.add_argument("--ent-coef", type=float, default=0.0)
     p.add_argument("--max-grad-norm", type=float, default=0.5)
@@ -937,6 +1024,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--warmstart-gru", type=str, default="")
     p.add_argument("--resume", type=str, default="")
     p.add_argument("--med-ball-mass", type=float, default=0.0, help="Medicine ball mass in kg (>0 enables 360-deg throws)")
+    p.add_argument("--mass-mix", type=str, default="", help="Optional comma-separated per-env masses matching --num-envs")
+    p.add_argument("--med-mode", type=str, default="core", choices=["core", "diverse"], help="Medball targeting mode")
     p.add_argument("--med-interval-min", type=float, default=1.6, help="Min pause (s) after park before next med-ball throw")
     p.add_argument("--med-interval-max", type=float, default=2.5, help="Max pause (s) after park before next med-ball throw")
     p.add_argument("--xml", type=str, default="", help="Optional custom MJCF XML path (e.g. 5-ball scene)")

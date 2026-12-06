@@ -101,6 +101,7 @@ class G1JugglingEnv(gym.Env):
         xml_path: Path | str | None = None,
         med_ball_mass: float = 0.0,    # >0 enables throwing medicine balls from 360 deg (e.g. 1.0 kg light)
         med_ball_interval: tuple[float, float] = (1.6, 2.5),
+        med_mode: str = "core",        # "core" (legacy) or "diverse" (legs + core + upper + fast hurls)
         active_balls: int | None = None,  # Optional curriculum: e.g. 3 high-arc balls in 5-ball XML!
         seed: int | None = None,
     ) -> None:
@@ -114,6 +115,7 @@ class G1JugglingEnv(gym.Env):
         self.respawn_on_drop = bool(respawn_on_drop)
         self.med_ball_mass = float(med_ball_mass)
         self.med_ball_interval = (float(med_ball_interval[0]), float(med_ball_interval[1]))
+        self.med_mode = str(med_mode)
         self._active_balls_arg = int(active_balls) if active_balls is not None else None
         self.frame_skip = 10  # 500 Hz physics / 10 = 50 Hz control
         self.dt = 0.002 * self.frame_skip  # 0.02 s
@@ -271,6 +273,20 @@ class G1JugglingEnv(gym.Env):
         self._right_foot_sid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, "right_foot")
         self._left_eye_cid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_CAMERA, "left_eye")
         self._right_eye_cid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_CAMERA, "right_eye")
+        self._left_leg_chain = [
+            bid for bid in (
+                mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, n)
+                for n in ("left_hip_roll_link", "left_hip_yaw_link", "left_knee_link", "left_ankle_pitch_link")
+            )
+            if bid != -1
+        ]
+        self._right_leg_chain = [
+            bid for bid in (
+                mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, n)
+                for n in ("right_hip_roll_link", "right_hip_yaw_link", "right_knee_link", "right_ankle_pitch_link")
+            )
+            if bid != -1
+        ]
 
         # Balls (auto-detect 3-ball or 5-ball XML!)
         self._ball_qpos_adr = []
@@ -294,6 +310,8 @@ class G1JugglingEnv(gym.Env):
         self._med_qpos_adr = int(m.jnt_qposadr[med_jid]) if med_jid != -1 else -1
         self._med_qvel_adr = int(m.jnt_dofadr[med_jid]) if med_jid != -1 else -1
         self._cforce_buf = np.zeros(6, dtype=np.float64)
+        self._const_data = mujoco.MjData(m)
+        self._curr_med_mass = float(self.med_ball_mass)
 
         # Hand geom sets for accurate contact detection (used ONLY for reward & critic)
         self._left_hand_geoms: set[int] = set()
@@ -405,18 +423,13 @@ class G1JugglingEnv(gym.Env):
         self._med_flight_t = 0.0
 
     def _launch_med_ball(self) -> None:
-        """Throw a physical medicine ball from a random 360-deg direction dead-center at robot core."""
+        """Throw a physical medicine ball from 360-deg directions (core-only or diverse legs/core/upper/fast)."""
         if self._med_qpos_adr == -1 or self.med_ball_mass <= 0.0:
             return
         pelvis = self.data.qpos[:3].copy()
         torso = self.data.xpos[self._torso_bid].copy()
         core = 0.5 * (pelvis + torso)  # Pelvis-to-chest center of mass (z ~ 0.86m)
         pelvis_vel_xy = np.clip(self.data.qvel[:2].copy(), -1.2, 1.2)
-        t_hit = float(self._rng.uniform(0.36, 0.44))
-        # Damped velocity lead (0.30x) prevents over-leading sinusoidal stepping sway off centerline!
-        pred_core = core.copy()
-        pred_core[0] += 0.30 * pelvis_vel_xy[0] * t_hit
-        pred_core[1] += 0.30 * pelvis_vel_xy[1] * t_hit
 
         # Stratified 4-quadrant 360-deg azimuth queue (guarantees Front + Back + Left + Right hits!)
         if not getattr(self, "_med_quad_queue", None):
@@ -427,13 +440,74 @@ class G1JugglingEnv(gym.Env):
         # Robot facing yaw from pelvis quaternion (w, x, y, z)
         qw, qx, qy, qz = self.data.qpos[3:7]
         robot_yaw = math.atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
-        azim = robot_yaw + quad * (0.5 * math.pi) + float(self._rng.uniform(-0.55, 0.55))
-        dist = float(self._rng.uniform(1.00, 1.25))
-        z0 = float(pred_core[2] + self._rng.uniform(-0.08, 0.18))
-        start_pos = np.array([pred_core[0] + dist * math.cos(azim), pred_core[1] + dist * math.sin(azim), z0])
 
-        # Dead-center core targeting (zero lateral offset; tight pelvis-to-sternum vertical band)
-        tgt = pred_core + np.array([0.0, 0.0, float(self._rng.uniform(-0.06, 0.08))])
+        if self.med_mode == "diverse" and len(self._left_leg_chain) >= 4 and len(self._right_leg_chain) >= 4:
+            # Per-throw mass randomization (0.45x..1.45x base mass) -> identical i.i.d. V(s) spanning 1.26kg..4.06kg!
+            if self._med_ball_bid != -1:
+                throw_mass = float(np.clip(self.med_ball_mass * self._rng.uniform(0.45, 1.45), 0.8, 4.2))
+                self.model.body_mass[self._med_ball_bid] = throw_mass
+                self.model.body_inertia[self._med_ball_bid] = 0.4 * throw_mass * (0.11 ** 2)
+                mujoco.mj_setConst(self.model, self._const_data)
+                self._curr_med_mass = throw_mass
+            # Pure robot-body heavy endurance distribution (zero unsolvable mid-air juggling-ball snipes!):
+            # - 65% BACK, 25% LEFT/RIGHT, 10% FRONT (legs/lower hips)
+            # - 72% legs, 20% core/hips, 8% upper back/shoulders
+            # - 20% fast flat camera-hurl speed (0.21..0.29s), 80% Auto-Fire speed (0.32..0.42s)
+            qr = float(self._rng.random())
+            if qr < 0.10:
+                quad = 0
+            elif qr < 0.225:
+                quad = 1
+            elif qr < 0.35:
+                quad = 3
+            else:
+                quad = 2
+            self._med_curr_dir = q_names[quad]
+            aim_leg = (quad == 0) or (float(self._rng.random()) < 0.72)
+            fast_hurl = float(self._rng.random()) < 0.20
+            if aim_leg:
+                t_hit = float(self._rng.uniform(0.21, 0.29) if fast_hurl else self._rng.uniform(0.32, 0.40))
+                use_left = (quad == 1) or (quad != 3 and float(self._rng.random()) < 0.5)
+                chain = self._left_leg_chain if use_left else self._right_leg_chain
+                u = float(self._rng.uniform(0.50, 2.45))
+                i0 = min(len(chain) - 2, int(u))
+                frac = u - i0
+                leg_p = self.data.xpos[chain[i0]] * (1.0 - frac) + self.data.xpos[chain[i0 + 1]] * frac
+                tgt = np.array([
+                    leg_p[0] + 0.22 * pelvis_vel_xy[0] * t_hit,
+                    leg_p[1] + 0.22 * pelvis_vel_xy[1] * t_hit,
+                    float(np.clip(leg_p[2] + self._rng.uniform(-0.03, 0.03), 0.22, 0.62)),
+                ])
+                az_spread = 0.36
+                dist = float(self._rng.uniform(0.95, 1.25))
+                z0 = max(0.22, float(tgt[2] + self._rng.uniform(-0.03, 0.11)))
+            else:
+                t_hit = float(self._rng.uniform(0.21, 0.29) if fast_hurl else self._rng.uniform(0.34, 0.42))
+                upper = (quad == 2) and (float(self._rng.random()) < 0.50)
+                dz = float(self._rng.uniform(0.12, 0.26)) if upper else float(self._rng.uniform(-0.06, 0.08))
+                aft = -0.05 if quad in (1, 3) else 0.0
+                tgt = np.array([
+                    core[0] + aft * math.cos(robot_yaw) + 0.28 * pelvis_vel_xy[0] * t_hit,
+                    core[1] + aft * math.sin(robot_yaw) + 0.28 * pelvis_vel_xy[1] * t_hit,
+                    core[2] + dz,
+                ])
+                az_spread = 0.42
+                dist = float(self._rng.uniform(0.95, 1.25))
+                z0 = max(0.25, float(tgt[2] + self._rng.uniform(-0.06, 0.14)))
+            azim = robot_yaw + quad * (0.5 * math.pi) + float(self._rng.uniform(-az_spread, az_spread))
+            start_pos = np.array([tgt[0] + dist * math.cos(azim), tgt[1] + dist * math.sin(azim), z0])
+        else:
+            t_hit = float(self._rng.uniform(0.36, 0.44))
+            # Damped velocity lead (0.30x) prevents over-leading sinusoidal stepping sway off centerline!
+            pred_core = core.copy()
+            pred_core[0] += 0.30 * pelvis_vel_xy[0] * t_hit
+            pred_core[1] += 0.30 * pelvis_vel_xy[1] * t_hit
+            azim = robot_yaw + quad * (0.5 * math.pi) + float(self._rng.uniform(-0.55, 0.55))
+            dist = float(self._rng.uniform(1.00, 1.25))
+            z0 = float(pred_core[2] + self._rng.uniform(-0.08, 0.18))
+            start_pos = np.array([pred_core[0] + dist * math.cos(azim), pred_core[1] + dist * math.sin(azim), z0])
+            tgt = pred_core + np.array([0.0, 0.0, float(self._rng.uniform(-0.06, 0.08))])
+
         vx = (tgt[0] - start_pos[0]) / t_hit
         vy = (tgt[1] - start_pos[1]) / t_hit
         vz = (tgt[2] - start_pos[2] + 0.5 * 9.81 * t_hit * t_hit) / t_hit
@@ -945,7 +1019,7 @@ class G1JugglingEnv(gym.Env):
         # Step physics 10 substeps (0.02 s) and accumulate contact events + true physical impulse (N*s)
         ever_contact = [[False, False, False] for _ in range(self.num_balls)]
         dt_sub = float(self.model.opt.timestep)
-        solid_thresh = max(3.0, 2.4 * self.med_ball_mass)  # 12.0 N*s for 5.0 kg medicine ball!
+        solid_thresh = max(1.8, 2.2 * self._curr_med_mass)  # Matches web sim_env.js so 1.0kg hits trigger post-hit reward!
         for _ in range(self.frame_skip):
             mujoco.mj_step(self.model, self.data)
             sub_c = self._get_hand_contacts()
@@ -1036,20 +1110,29 @@ class G1JugglingEnv(gym.Env):
             bal_scale = 1.0 if self.stage == 0 else 0.10
             reward += bal_scale * (upright_rew + height_rew + stay_rew)
             if self.med_ball_mass > 0.0 and self._post_hit_timer > 0.0:
-                # Strong tall-standing, upright, and CoM recoil-arrest shaping right after a solid core slam!
-                # Prevents inverted-pendulum tipping (-1.2 m/s stumble) so all 5 airborne balls stay in reach!
+                # Strong tall-standing, upright, linear + angular recoil-arrest shaping right after a medball impact!
+                # Prevents both inverted-pendulum tipping and upper-body pitch/roll whip so all 5 balls stay in reach!
                 pvel_xy2 = float(self.data.qvel[0] ** 2 + self.data.qvel[1] ** 2)
-                reward += 1.20 * (upright_rew + height_rew) + 1.50 * math.exp(-4.0 * pvel_xy2)
-            if self.med_ball_mass > 0.0 and pelvis_z < 0.70:
-                # Smooth knee-sag warning well above the 0.54m fall threshold -> prevents collapsing after impacts!
-                reward -= 3.5 * (0.70 - pelvis_z) / 0.16
+                pang_xy2 = float(self.data.qvel[3] ** 2 + self.data.qvel[4] ** 2)
+                reward += 1.35 * (upright_rew + height_rew) + 1.50 * math.exp(-4.0 * pvel_xy2) + 0.65 * math.exp(-0.6 * pang_xy2)
+            if self.med_ball_mass > 0.0 and pelvis_z < 0.73:
+                # Smooth knee-sag warning well above the 0.54m fall threshold -> prevents gradual crouch-collapse over 100+ hits!
+                reward -= 4.5 * (0.73 - pelvis_z) / 0.19
+            if self.med_ball_mass > 0.0:
+                # Prevent wide sumo-split accumulation (>0.45m) which causes sudden knee buckling on repeated leg sweeps!
+                lf_xy = self.data.site_xpos[self._left_foot_sid][:2]
+                rf_xy = self.data.site_xpos[self._right_foot_sid][:2]
+                foot_sep = float(np.linalg.norm(lf_xy - rf_xy))
+                if foot_sep > 0.45:
+                    reward -= 1.6 * (foot_sep - 0.45)
             if self.med_ball_mass > 0.0 and up_z < 0.88:
                 # Smooth torso-tilt warning well above the 0.65 fall threshold -> stops dive-for-catch tip-overs!
                 reward -= 4.0 * (0.88 - up_z) / 0.23
             if self.med_ball_mass > 0.0 and self._post_hit_timer <= 0.0:
-                # Calm waist between impacts keeps stereo eyes rock-steady for Student distillation!
+                # Calm waist + zero-drift planted stance between impacts keeps stereo eyes rock-steady!
                 waist_q = self.data.qpos[self._robot_qpos_ids_arr[12:15]]
-                reward -= 0.12 * float(np.dot(waist_q, waist_q))
+                pvel_calm2 = float(self.data.qvel[0] ** 2 + self.data.qvel[1] ** 2)
+                reward += 0.18 * math.exp(-3.5 * pvel_calm2) - 0.12 * float(np.dot(waist_q, waist_q))
             reward += (1.0 if self.stage == 0 else 1.0) * self._gaze_alignment_reward()
         else:
             reward -= 0.90 * min(self._time_since_last_event - stall_warn_t, 1.5)
@@ -1069,8 +1152,8 @@ class G1JugglingEnv(gym.Env):
         act_mag = float(np.mean(body_act ** 2))
         reward -= 0.08 * act_rate + 0.015 * act_mag
 
-        # Check fall termination (allow wide dynamic recovery stepping on open floor when taking heavy hits!)
-        max_drift = 4.5 if self.med_ball_mass > 0.0 else 0.9
+        # Check fall termination (open infinite floor matches browser sim_env.js for 1000-catch heavy endurance!)
+        max_drift = 50.0 if self.med_ball_mass > 0.0 else 0.9
         if pelvis_z < 0.54 or up_z < 0.65 or pelvis_up_z < 0.65 or xy_drift > max_drift:
             reward -= 380.0 if self.med_ball_mass > 0.0 else 10.0
             return reward, True, {"term_reason": "fell", "pelvis_z": pelvis_z, "up_z": up_z}
@@ -1193,10 +1276,16 @@ class G1JugglingEnv(gym.Env):
                     else:
                         # Reward absorbing & cradling a caught ball cleanly with a FLAT UPWARD palm until controlled catch!
                         catch_dwell = 0.05 if self.num_balls >= 5 else 0.12
+                        sid_c, y_sgn_c = (self._left_palm_sid, -1.0) if curr_hand == 0 else (self._right_palm_sid, 1.0)
+                        palm_bid_c = self.model.site_bodyid[sid_c]
+                        palm_vel_c = self.data.cvel[palm_bid_c][3:6]
+                        rel_slip_v = float(np.linalg.norm(bvel - palm_vel_c))
+                        curr_palm_d = dist_l if curr_hand == 0 else dist_r
                         if tr.pending_catch_credit:
-                            sid_c, y_sgn_c = (self._left_palm_sid, -1.0) if curr_hand == 0 else (self._right_palm_sid, 1.0)
                             p_up_c = max(0.0, float(self.data.site_xmat[sid_c].reshape(3, 3)[2, 1] * y_sgn_c))
-                            reward += 3.5 * (0.25 + 0.75 * p_up_c) * math.exp(-1.5 * float(np.linalg.norm(bvel)))
+                            cradle_w = 7.5 if (self.med_ball_mass > 0.0 and self._post_hit_timer > 0.0) else 3.5
+                            # Use relative ball-to-palm slip velocity + palm centering so balls stay locked in hand even during 0.6m/s recoil!
+                            reward += cradle_w * (0.25 + 0.75 * p_up_c) * math.exp(-1.8 * rel_slip_v) * math.exp(-18.0 * curr_palm_d)
                             if prev_dwell < catch_dwell <= tr.dwell_time:
                                 tr.pending_catch_credit = False
                                 self._catches += 1
@@ -1206,7 +1295,7 @@ class G1JugglingEnv(gym.Env):
                                 streak_bonus = 60.0 + 25.0 * min(self._cascade_catches - 1, 12)
                                 if self.med_ball_mass > 0.0 and self._post_hit_timer > 0.0:
                                     # Extra recovery bonus for catching cleanly right after absorbing a heavy med-ball slam!
-                                    streak_bonus += 150.0
+                                    streak_bonus += 200.0
                                 reward += streak_bonus
                         # Stages 1-3: ONLY reward throwing motion on the active hand AFTER stagger!
                         turn_stagger = 0.10 if self.active_balls >= 5 else 0.14
@@ -1220,13 +1309,17 @@ class G1JugglingEnv(gym.Env):
                                 target_y_sign = -1.0 if curr_hand == 0 else 1.0  # L->R (-Y), R->L (+Y)
                                 toward_other = float(bvel[1] * target_y_sign)
                                 boost = 1.6 if (self.stage == 3 and not tr.pending_catch_credit) else 1.0
+                                if self.med_ball_mass > 0.0 and self._post_hit_timer > 0.0:
+                                    # Drive firmly through upward throw follow-through during recoil (prevents +0.66m/s weak duds!)
+                                    boost *= 1.65
                                 reward += boost * (0.50 * min(bvel[2], vz_cap) + 0.40 * max(0.0, min(toward_other, 1.5)))
                             elif self.stage == 3 and (not tr.pending_catch_credit) and self._time_since_last_throw > prompt_t:
                                 # Prompt the active hand to release on-beat instead of holding until the other hand throws!
                                 reward -= 1.50 * min(self._time_since_last_throw - prompt_t, 0.50)
                         else:
-                            # Waiting hand: reward holding steadily until its staggered turn!
-                            reward += 0.25 * math.exp(-3.0 * float(np.linalg.norm(bvel)))
+                            # Waiting hand: reward holding locked to the moving palm (anti-slip during impact recoil!)
+                            hold_w = 1.20 if (self.med_ball_mass > 0.0 and self._post_hit_timer > 0.0) else 0.25
+                            reward += hold_w * math.exp(-3.0 * rel_slip_v) * math.exp(-16.0 * curr_palm_d)
             else:
                 # Tolerate 1-2 step tiny elastic impact micro-bounces inside the catching pocket
                 # (dist < 0.11m, upward vel < 0.65m/s while still settling a catch) without wiping
@@ -1347,9 +1440,13 @@ class G1JugglingEnv(gym.Env):
                     rel_y_now = rel_y_loc
                     if (not in_recovery) and abs(rel_y_now) > 0.23:
                         reward -= 1.60 * (abs(rel_y_now) - 0.23)
+                    elif in_recovery and abs(rel_y_now) > 0.30:
+                        reward -= 0.80 * (abs(rel_y_now) - 0.30)
                     dx_plane = abs(rel_x_loc - 0.30)
                     if (not in_recovery) and dx_plane > 0.08:
                         reward -= 2.20 * (dx_plane - 0.08)
+                    elif in_recovery and dx_plane > 0.16:
+                        reward -= 1.10 * (dx_plane - 0.16)
                     max_pen_z = 2.05 if self.num_balls >= 5 else (1.60 if self.med_ball_mass > 0.0 else 1.38)
                     if bpos[2] > max_pen_z:
                         reward -= 3.50 * (float(bpos[2]) - max_pen_z)
@@ -1446,8 +1543,8 @@ class G1JugglingEnv(gym.Env):
             reward += 0.35
 
         if dropped:
-            # Steep drop penalty in Stage 3 (-40 under heavy med-balls, -24 clean)
-            reward -= (40.0 if self.med_ball_mass > 0.0 else 24.0) if self.stage == 3 else 6.0
+            # Strong balanced drop penalty (-140) under heavy medballs (3.5x old -40 without critic blowup!)
+            reward -= (140.0 if self.med_ball_mass > 0.0 else 24.0) if self.stage == 3 else 6.0
             if self.respawn_on_drop and self.stage == 0:
                 # Only respawn dropped balls in Stage 0 (standing balance + drop catch bootstrapping).
                 # Stages 1-3 terminate cleanly on drop so dropping can never be farmed!

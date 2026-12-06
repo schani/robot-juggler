@@ -586,7 +586,7 @@ class RoleStudentAC(nn.Module):
         mean = self.actor_net(x_act)
         if deterministic:
             return mean, new_h, role_obs
-        std = torch.exp(torch.clamp(self.action_log_std, -3.5, -1.2)).expand_as(mean)
+        std = torch.exp(torch.clamp(self.action_log_std, -4.2, -1.2)).expand_as(mean)
         return Normal(mean, std).sample(), new_h, role_obs
 
     @torch.no_grad()
@@ -605,7 +605,7 @@ class RoleStudentAC(nn.Module):
         x_act = self.role_rms.normalize(role_act)
         x_val = self.role_rms.normalize(role_val)
         mean = self.actor_net(x_act)
-        std = torch.exp(torch.clamp(self.action_log_std, -3.5, -1.2)).expand_as(mean)
+        std = torch.exp(torch.clamp(self.action_log_std, -4.2, -1.2)).expand_as(mean)
         dist = Normal(mean, std)
         action = mean if deterministic else dist.sample()
         log_prob = dist.log_prob(action).sum(dim=-1)
@@ -622,7 +622,7 @@ class RoleStudentAC(nn.Module):
         x_act = self.role_rms.normalize(role_act)
         x_val = self.role_rms.normalize(role_val)
         mean = self.actor_net(x_act)
-        std = torch.exp(torch.clamp(self.action_log_std, -3.5, -1.2)).expand_as(mean)
+        std = torch.exp(torch.clamp(self.action_log_std, -4.2, -1.2)).expand_as(mean)
         dist = Normal(mean, std)
         log_prob = dist.log_prob(actions).sum(dim=-1)
         entropy = dist.entropy().sum(dim=-1)

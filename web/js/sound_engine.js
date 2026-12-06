@@ -1274,7 +1274,7 @@ export class JugglingSoundEngine {
       0.095 + 0.045 * inten
     );
 
-    // B. Thick matte rubber gym-ball surface smack (warm low-mid punch)
+    // B. Thick matte leather/vinyl wall-ball surface smack + subtle internal sand/fill shift
     this._playNoiseBurst(
       this._pinkBuf,
       now,
@@ -1284,7 +1284,18 @@ export class JugglingSoundEngine {
       0.88,
       0.66 * inten,
       0.0018,
-      0.030 + 0.014 * inten
+      0.032 + 0.016 * inten
+    );
+    this._playNoiseBurst(
+      this._pinkBuf,
+      now + 0.005,
+      dest,
+      'bandpass',
+      (1320 + 380 * inten) * jitter(0.12),
+      1.5,
+      0.11 * inten,
+      0.008,
+      0.068
     );
 
     // C. Supporting bolted aluminum + ABS chassis clunk behind the thump
@@ -1372,6 +1383,19 @@ export class JugglingSoundEngine {
       0.14 * inten,
       0.0008,
       0.012
+    );
+
+    // Subtle beanbag sand/crumb-rubber settling shift on floor thud
+    this._playNoiseBurst(
+      this._pinkBuf,
+      now + 0.006,
+      dest,
+      'bandpass',
+      (1250 + 350 * inten) * jitter(0.14),
+      1.5,
+      0.10 * inten,
+      0.009,
+      0.072
     );
   }
 

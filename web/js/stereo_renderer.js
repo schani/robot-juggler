@@ -9,6 +9,7 @@
 
 import * as THREE from 'three';
 import { STLLoader } from '../vendor/STLLoader.js';
+import { XPBDBeanbagMedball } from './medball_prototype.js?v=mb1';
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 
@@ -316,6 +317,14 @@ export class JugglingStudioRenderer {
     this.medBallBodyId = -1;
     this.ballTrails = [];
     this.medTrail = null;
+    this.medBallSoft = null;
+    this._medMassRendered = 1.0;
+    this._medWasActive = false;
+    this._medXpbdAccum = 0.0;
+    this._medLastCorePos = [30, -30, 0.12];
+    this._medCapsuleSpecs = [];
+    this._medCapsules = [];
+    this._medUpVec = new THREE.Vector3();
 
     this._tmpV1 = new THREE.Vector3();
     this._tmpV2 = new THREE.Vector3();
@@ -520,6 +529,11 @@ export class JugglingStudioRenderer {
     if (this.medTrail) {
       this.medTrail.pts.length = 0;
       this.medTrail.line.geometry.setDrawRange(0, 0);
+    }
+    this._medWasActive = false;
+    this._medXpbdAccum = 0.0;
+    if (this.medBallSoft) {
+      this.medBallSoft.mesh.visible = false;
     }
   }
 
@@ -1468,6 +1482,8 @@ export class JugglingStudioRenderer {
     }
 
     for (const g of sceneManifest.geoms) {
+      // CrossFit Wall Ball XPBD soft-body replaces the legacy rigid purple sphere & white stripe!
+      if (g.name === 'med_ball_geom' || g.name === 'med_ball_stripe') continue;
       let geo = null;
       if (g.type === 'mesh') {
         geo = geomCache.get(g.meshFile) || null;
@@ -1593,7 +1609,146 @@ export class JugglingStudioRenderer {
     this.ballTrails = this.ballBodyIds.map((_, idx) =>
       this._createTrail(TRAIL_LEN, BALL_TRAIL_COLORS[idx % BALL_TRAIL_COLORS.length], 0.65)
     );
-    this.medTrail = this._createTrail(MED_TRAIL_LEN, 0xc084fc, 0.85);
+    this.medTrail = this._createTrail(MED_TRAIL_LEN, 0xc27a52, 0.45);
+
+    // Hybrid MuJoCo + XPBD CrossFit Wall Ball (charcoal & terracotta stitched vinyl, 24 cm dia)
+    if (this.medBallSoft) {
+      this.scene.remove(this.medBallSoft.mesh);
+    }
+    const medSubdiv = this._isCoarseMobile ? 8 : 10;
+    this.medBallSoft = new XPBDBeanbagMedball(0.12, 'wallball_rust', medSubdiv);
+    this.medBallSoft.squishiness = 0.82;
+    this.medBallSoft.slumpAmount = 0.72;
+    this.medBallSoft.memory = 0.76;
+    this.medBallSoft.bounciness = 0.05;
+    this.medBallSoft.seamScale = 0.70;
+    this.medBallSoft.lumpScale = 0.70 * 0.85;
+    this.medBallSoft.rebuildRestShape();
+    this.medBallSoft.mesh.visible = false;
+    this.scene.add(this.medBallSoft.mesh);
+    this._medMassRendered = 1.0;
+    this._medWasActive = false;
+    this._medXpbdAccum = 0.0;
+
+    // Index live Unitree G1 limb capsules so the stitched leather skin wraps around moving knees, shins, torso & arms!
+    const bidByName = new Map();
+    for (const b of sceneManifest.bodies) bidByName.set(b.name, b.id);
+    const segDefs = [
+      ['pelvis', 'torso_link', 0.125, true],
+      ['left_hip_roll_link', 'left_knee_link', 0.068, false],
+      ['left_knee_link', 'left_ankle_pitch_link', 0.055, false],
+      ['right_hip_roll_link', 'right_knee_link', 0.068, false],
+      ['right_knee_link', 'right_ankle_pitch_link', 0.055, false],
+      ['left_elbow_link', 'left_wrist_yaw_link', 0.042, false],
+      ['right_elbow_link', 'right_wrist_yaw_link', 0.042, false],
+      ['head_link', 'head_link', 0.095, false],
+    ];
+    this._medCapsuleSpecs = [];
+    this._medCapsules = [];
+    for (const [na, nb, r, extendTorso] of segDefs) {
+      const a = bidByName.get(na);
+      const b = bidByName.get(nb);
+      if (a !== undefined && b !== undefined) {
+        this._medCapsuleSpecs.push({ a, b, r, extendTorso });
+        this._medCapsules.push({ ax: 0, ay: 0, az: 0, bx: 0, by: 0, bz: 0, r });
+      }
+    }
+  }
+
+  setMedBallMass(massKg) {
+    if (!this.medBallSoft) return;
+    const m = Math.max(0.2, Math.round((Number(massKg) || 1.0) * 5) / 5);
+    if (Math.abs(m - this._medMassRendered) < 0.05) return;
+    this._medMassRendered = m;
+    this.medBallSoft.setSkin('wallball_rust', m, false, false);
+  }
+
+  _updateMedBallSoft(prevXpos, currXpos, dt, fxSpeed) {
+    if (!this.medBallSoft || this.medBallBodyId < 0) return;
+    const grp = this.bodyGroups[this.medBallBodyId];
+    if (!grp) return;
+
+    const px = grp.position.x, py = grp.position.y, pz = grp.position.z;
+    if (Math.abs(px) >= 10.0 || Math.abs(py) >= 10.0) {
+      this.medBallSoft.mesh.visible = false;
+      this._medWasActive = false;
+      this._medXpbdAccum = 0.0;
+      return;
+    }
+
+    const q = grp.quaternion;
+    const corePos = [px, py, pz];
+    const coreQuatWxyz = [q.w, q.x, q.y, q.z];
+    const po = this.medBallBodyId * 3;
+    const estVel = [
+      (currXpos[po] - prevXpos[po]) * 50.0,
+      (currXpos[po + 1] - prevXpos[po + 1]) * 50.0,
+      (currXpos[po + 2] - prevXpos[po + 2]) * 50.0,
+    ];
+
+    const jumpDist = Math.hypot(
+      px - this._medLastCorePos[0],
+      py - this._medLastCorePos[1],
+      pz - this._medLastCorePos[2]
+    );
+
+    if (!this._medWasActive || jumpDist > 0.55) {
+      this.medBallSoft.resetAt(corePos, estVel, [0, 0, 0], coreQuatWxyz);
+      this.medBallSoft.mesh.visible = true;
+      this._medLastCorePos[0] = px;
+      this._medLastCorePos[1] = py;
+      this._medLastCorePos[2] = pz;
+      this._medWasActive = true;
+      this._medXpbdAccum = 0.0;
+      return;
+    }
+
+    this.medBallSoft.mesh.visible = true;
+    if (fxSpeed <= 0) return;
+
+    // Frame-rate & slow-mo invariant fixed 60 Hz XPBD skin coupled to MuJoCo's dead-blow core!
+    const FIXED_DT = 1.0 / 60.0;
+    this._medXpbdAccum += dt * fxSpeed;
+    if (this._medXpbdAccum >= FIXED_DT) {
+      let caps = [];
+      if (!this._exploded) {
+        caps = this._medCapsules;
+        for (let i = 0; i < this._medCapsuleSpecs.length; i++) {
+          const sp = this._medCapsuleSpecs[i];
+          const ga = this.bodyGroups[sp.a];
+          const gb = this.bodyGroups[sp.b];
+          const c = caps[i];
+          c.ax = ga.position.x; c.ay = ga.position.y; c.az = ga.position.z;
+          if (sp.extendTorso) {
+            this._medUpVec.set(0, 0, 0.30).applyQuaternion(gb.quaternion);
+            c.bx = gb.position.x + this._medUpVec.x;
+            c.by = gb.position.y + this._medUpVec.y;
+            c.bz = gb.position.z + this._medUpVec.z;
+          } else {
+            c.bx = gb.position.x; c.by = gb.position.y; c.bz = gb.position.z;
+          }
+        }
+      }
+
+      const hybridCore = { pos: corePos, quatWxyz: coreQuatWxyz, vel: estVel };
+      let steps = 0;
+      while (this._medXpbdAccum >= FIXED_DT && steps < 2) {
+        this.medBallSoft.step(FIXED_DT, caps, hybridCore);
+        this._medXpbdAccum -= FIXED_DT;
+        steps += 1;
+      }
+      if (this._medXpbdAccum > FIXED_DT) this._medXpbdAccum = FIXED_DT;
+      this._medLastCorePos[0] = px;
+      this._medLastCorePos[1] = py;
+      this._medLastCorePos[2] = pz;
+    } else {
+      // Smooth 120 FPS / slow-mo sub-step translation between 60 Hz XPBD deformation ticks
+      this.medBallSoft.mesh.position.set(
+        px - this._medLastCorePos[0],
+        py - this._medLastCorePos[1],
+        pz - this._medLastCorePos[2]
+      );
+    }
   }
 
   updateTrailsFromXpos(xpos) {
@@ -1656,6 +1811,7 @@ export class JugglingStudioRenderer {
     if (fxSpeed > 0) {
       this._updateExplosion(dt * fxSpeed);
     }
+    this._updateMedBallSoft(prevXpos, currXpos, dt, fxSpeed);
     this._applyCameraPose();
     if (fxSpeed > 0) {
       this._updateSparks(dt * fxSpeed);

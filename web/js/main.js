@@ -7,11 +7,11 @@
  */
 
 import loadMujoco from '../vendor/mujoco/mujoco.js';
-import { G1WasmEnv } from './sim_env.js?v=aud4';
+import { G1WasmEnv } from './sim_env.js?v=mb1';
 import { RoleStudentPolicy } from './policy.js?v=mob13';
 import { PinholeStereoCamera } from './stereo_camera.js?v=mob13';
-import { JugglingStudioRenderer } from './stereo_renderer.js?v=mob13';
-import { JugglingSoundEngine } from './sound_engine.js?v=aud3';
+import { JugglingStudioRenderer } from './stereo_renderer.js?v=mb1';
+import { JugglingSoundEngine } from './sound_engine.js?v=mb1';
 
 const BEST_STORAGE_KEY = 'g1_juggler_best_catches_v1';
 
@@ -598,10 +598,16 @@ function bindUI() {
     });
   });
 
+  let massStampTimer = 0;
   dom.sliderMass.addEventListener('pointerdown', () => { sliderDragging = true; });
   dom.sliderMass.addEventListener('pointerup', () => { sliderDragging = false; });
   dom.sliderMass.addEventListener('pointercancel', () => { sliderDragging = false; });
-  dom.sliderMass.addEventListener('change', () => { sliderDragging = false; });
+  dom.sliderMass.addEventListener('change', () => {
+    sliderDragging = false;
+    clearTimeout(massStampTimer);
+    const m = parseFloat(dom.sliderMass.value);
+    if (studio && m > 0.05) studio.setMedBallMass(m);
+  });
   dom.sliderMass.addEventListener('input', () => {
     const m = parseFloat(dom.sliderMass.value);
     env.setMedMass(m);
@@ -611,6 +617,10 @@ function bindUI() {
       env._medNextLaunchT = env.stepCount * env.dt + 0.6;
     }
     dom.massReadout.textContent = m <= 0.05 ? 'OFF' : `${m.toFixed(1)} kg`;
+    clearTimeout(massStampTimer);
+    if (studio && m > 0.05) {
+      massStampTimer = setTimeout(() => studio.setMedBallMass(m), 140);
+    }
   });
 
   dom.chkAutoMed.addEventListener('change', () => {
@@ -671,7 +681,7 @@ async function main() {
 
     setLoading(6, 'Fetching manifest, MuJoCo 4.0.1 WASM & neural weights…');
 
-    const manifestResp = await fetch('./assets/policy_manifest.json?v=proc1', { cache: 'no-store' });
+    const manifestResp = await fetch('./assets/policy_manifest.json?v=medv3', { cache: 'no-store' });
     if (!manifestResp.ok) throw new Error(`HTTP ${manifestResp.status} loading policy_manifest.json`);
     const manifest = await manifestResp.json();
 
@@ -686,11 +696,11 @@ async function main() {
     const stlBytesMap = new Map();
     const [mj, xmlText, weightsAb] = await Promise.all([
       loadMujoco().then((m) => { bump('MuJoCo 4.0.1 WASM ready'); return m; }),
-      fetch('./assets/scene.xml?v=proc1', { cache: 'no-store' }).then((r) => {
+      fetch('./assets/scene.xml?v=mb1', { cache: 'no-store' }).then((r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status} loading scene.xml`);
         return r.text();
       }).then((t) => { bump('Loaded Unitree G1 scene XML'); return t; }),
-      fetch('./assets/policy_fp32.bin').then((r) => {
+      fetch('./assets/policy_fp32.bin?v=medv3').then((r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status} loading policy_fp32.bin`);
         return r.arrayBuffer();
       }).then((ab) => { bump('Loaded RoleStudentAC neural weights (13 MB)'); return ab; }),

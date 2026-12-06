@@ -11,10 +11,16 @@ Also writes `/tmp/policy_golden_test.json` for automated Node.js bit-parity veri
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 import shutil
+import sys
 import xml.etree.ElementTree as ET
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 import numpy as np
 import torch
@@ -22,8 +28,7 @@ import torch
 from robot_juggler.env import G1JugglingEnv
 from robot_juggler.role_student import DEFAULT_BINOC_XML, RoleStudentAC
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-CKPT_PATH = REPO_ROOT / "runs/g1_rolestudent_5ball_med32kg_endure_dagger_v2/checkpoints/best_stage3.pt"
+CKPT_PATH = REPO_ROOT / "runs/g1_rolestudent_5ball_bodyimpact_dagger_v2/checkpoints/best_stage3.pt"
 XML_PATH = REPO_ROOT / DEFAULT_BINOC_XML
 SRC_MESH_DIR = REPO_ROOT / "assets/mujoco_menagerie/unitree_g1/assets"
 OUT_DIR = REPO_ROOT / "web/assets"
@@ -88,6 +93,11 @@ EXPORT_TENSORS = [
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Export RoleStudentAC checkpoint to standalone browser assets.")
+    parser.add_argument("--ckpt", type=str, default=str(CKPT_PATH), help="Path to RoleStudentAC .pt checkpoint")
+    args = parser.parse_args()
+    ckpt_path = Path(args.ckpt)
+
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     mesh_out = OUT_DIR / "meshes"
     mesh_out.mkdir(parents=True, exist_ok=True)
@@ -119,7 +129,8 @@ def main() -> None:
     )
 
     # 3. Pack exact FP32 RoleStudentAC inference weights
-    ck = torch.load(CKPT_PATH, map_location="cpu", weights_only=False)
+    ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    print(f"Loading checkpoint: {ckpt_path}")
     sd = ck["model"]
     img_size = int(ck.get("img_size", 256))
 

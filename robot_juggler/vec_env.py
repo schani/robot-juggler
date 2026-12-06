@@ -25,6 +25,7 @@ def _worker_loop(
     active_balls: int | None = None,
     camera_stride: int = 2,
     vision_delay_steps: int = 1,
+    med_mode: str = "core",
 ) -> None:
     env = G1JugglingEnv(
         stage=stage,
@@ -37,6 +38,7 @@ def _worker_loop(
         xml_path=xml_path,
         med_ball_mass=med_ball_mass,
         med_ball_interval=med_ball_interval,
+        med_mode=med_mode,
         active_balls=active_balls,
         seed=seed,
     )
@@ -82,6 +84,7 @@ class SubprocJugglingVecEnv:
         active_balls: int | None = None,
         camera_stride: int = 2,
         vision_delay_steps: int = 1,
+        med_mode: str = "core",
     ) -> None:
         self.num_envs = int(num_envs)
         self.img_size = int(img_size)
@@ -99,7 +102,7 @@ class SubprocJugglingVecEnv:
         # Query spaces from a lightweight probe (no renderer needed)
         probe = G1JugglingEnv(
             stage=stage, img_size=img_size, render_vision=False, xml_path=xml_path,
-            med_ball_mass=env_masses[0], med_ball_interval=interval, active_balls=active_balls, seed=base_seed,
+            med_ball_mass=env_masses[0], med_ball_interval=interval, med_mode=med_mode, active_balls=active_balls, seed=base_seed,
         )
         self.action_dim = probe.action_dim
         self.proprio_dim = probe.proprio_dim
@@ -124,6 +127,7 @@ class SubprocJugglingVecEnv:
                     active_balls,
                     camera_stride,
                     vision_delay_steps,
+                    med_mode,
                 ),
                 daemon=True,
             )
