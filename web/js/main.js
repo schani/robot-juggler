@@ -7,11 +7,11 @@
  */
 
 import loadMujoco from '../vendor/mujoco/mujoco.js';
-import { G1WasmEnv } from './sim_env.js?v=mob10';
-import { RoleStudentPolicy } from './policy.js?v=mob10';
-import { PinholeStereoCamera } from './stereo_camera.js?v=mob10';
-import { JugglingStudioRenderer } from './stereo_renderer.js?v=mob10';
-import { JugglingSoundEngine } from './sound_engine.js?v=mob10';
+import { G1WasmEnv } from './sim_env.js?v=mob13';
+import { RoleStudentPolicy } from './policy.js?v=mob13';
+import { PinholeStereoCamera } from './stereo_camera.js?v=mob13';
+import { JugglingStudioRenderer } from './stereo_renderer.js?v=mob13';
+import { JugglingSoundEngine } from './sound_engine.js?v=mob13';
 
 const BEST_STORAGE_KEY = 'g1_juggler_best_catches_v1';
 
@@ -304,7 +304,7 @@ function stepSimOnce() {
   if (evs.length) {
     for (const ev of evs) {
       if (ev.type === 'spark' && ev.pos) {
-        studio.emitSparkBurst(ev.pos, ev.count, ev.intensity);
+        studio.emitSparkBurst(ev.pos, ev.count, ev.intensity, Boolean(ev.compact), ev.dir || null);
       } else if (ev.type === 'explode' && ev.pos) {
         studio.triggerExplosion(ev.pos);
         drawStereoStaticSnow();
@@ -672,8 +672,8 @@ async function main() {
     }
     // Try starting Web Audio immediately on load (succeeds automatically once browser trusts origin)
     sound.tryAutoUnlock();
-    // Fresh random seed, 3.2 kg ready for manual throws, Auto-Fire OFF by default
-    resetEpisode(3.2, false);
+    // Fresh random seed, 1.0 kg ready for manual throws, Auto-Fire OFF by default
+    resetEpisode(1.0, false);
 
     dom.connDot.className = 'status-dot live';
     setLoading(100, 'Ready!');

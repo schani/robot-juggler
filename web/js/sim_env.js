@@ -122,7 +122,7 @@ export class G1WasmEnv {
     this.maxSteps = 6000; // 120 seconds
     this.sensorNoise = true;
     this.respawnOnDrop = true;
-    this.medBallMass = 3.2;
+    this.medBallMass = 1.0;
     this.medBallInterval = [1.1, 1.7];
     this.autoMed = true;
     this.explodeProb = 0.10; // 10% chance a fallen robot explodes 1.0s after hitting the floor
@@ -163,7 +163,7 @@ export class G1WasmEnv {
     this._proprio = new Float32Array(this.proprioDim);
 
     this._rng = new SeededRNG(2504);
-    this.reset(2504, 3.2, true);
+    this.reset(2504, 1.0, true);
   }
 
   _name2id(objType, name) {
@@ -281,11 +281,26 @@ export class G1WasmEnv {
       }
     }
 
-    // Joint bodies eligible to spray electrical short-circuit sparks when the robot falls!
+    // Leg bodies for auto-fire leg targeting (left & right hip/thigh/knee/shin segments)
+    this._leftLegChain = [
+      this._name2id(OBJ.mjOBJ_BODY, 'left_hip_roll_link'),
+      this._name2id(OBJ.mjOBJ_BODY, 'left_hip_yaw_link'),
+      this._name2id(OBJ.mjOBJ_BODY, 'left_knee_link'),
+      this._name2id(OBJ.mjOBJ_BODY, 'left_ankle_pitch_link'),
+    ].filter((id) => id >= 0);
+    this._rightLegChain = [
+      this._name2id(OBJ.mjOBJ_BODY, 'right_hip_roll_link'),
+      this._name2id(OBJ.mjOBJ_BODY, 'right_hip_yaw_link'),
+      this._name2id(OBJ.mjOBJ_BODY, 'right_knee_link'),
+      this._name2id(OBJ.mjOBJ_BODY, 'right_ankle_pitch_link'),
+    ].filter((id) => id >= 0);
+
+    // Joint bodies eligible to spray electrical short-circuit sparks when the robot falls or takes a hit!
     this._sparkJointBodyIds = [];
+    this._hitJointBodyIds = [];
     for (let bi = 1; bi < m.nbody; bi++) {
       const bname = this._id2name(OBJ.mjOBJ_BODY, bi) || '';
-      if (
+      const isArticulatedJoint =
         bname.includes('shoulder_pitch') ||
         bname.includes('elbow') ||
         bname.includes('wrist_roll') ||
@@ -293,10 +308,12 @@ export class G1WasmEnv {
         bname.includes('knee') ||
         bname.includes('ankle_pitch') ||
         bname.includes('waist') ||
-        bname === 'torso_link' ||
-        bname === 'head_link'
-      ) {
+        bname === 'head_link';
+      if (isArticulatedJoint || bname === 'torso_link') {
         this._sparkJointBodyIds.push(bi);
+      }
+      if (isArticulatedJoint) {
+        this._hitJointBodyIds.push(bi);
       }
     }
 
@@ -616,7 +633,7 @@ export class G1WasmEnv {
     this._exploded = false;
   }
 
-  _launchMedBall() {
+  _launchMedBall(isAuto = false, forcedQuad = null) {
     if (this._medQposAdr < 0 || this.medBallMass <= 0.0) return;
     const qpos = this.data.qpos;
     const qvel = this.data.qvel;
@@ -628,24 +645,64 @@ export class G1WasmEnv {
     ];
     const pvx = clamp(qvel[0], -1.2, 1.2);
     const pvy = clamp(qvel[1], -1.2, 1.2);
-    const tHit = this._rng.uniform(0.36, 0.44);
-    const predCore = [core[0] + 0.30 * pvx * tHit, core[1] + 0.30 * pvy * tHit, core[2]];
 
-    if (!this._medQuadQueue.length) {
-      this._medQuadQueue = this._rng.permutation([0, 1, 2, 3]);
+    let quad;
+    if (forcedQuad !== null && forcedQuad !== undefined) {
+      quad = forcedQuad;
+    } else if (isAuto) {
+      // Auto-Fire distribution: mostly from behind (80%), ~15% left/right (7.5% each), 5% front
+      const r = this._rng.next();
+      if (r < 0.05) quad = 0;         // FRONT (p = 0.05)
+      else if (r < 0.125) quad = 1;   // LEFT  (p = 0.075)
+      else if (r < 0.20) quad = 3;    // RIGHT (p = 0.075; total left/right = 0.15)
+      else quad = 2;                  // BACK  (p = 0.80)
+    } else {
+      if (!this._medQuadQueue.length) {
+        this._medQuadQueue = this._rng.permutation([0, 1, 2, 3]);
+      }
+      quad = this._medQuadQueue.shift();
     }
-    const quad = this._medQuadQueue.shift();
     const qNames = ['FRONT', 'LEFT', 'BACK', 'RIGHT'];
     this._medCurrDir = qNames[quad];
 
+    // Auto-Fire targets his legs ~85% of the time (thigh / knee / upper shin on live leg coords)
+    const aimAtLeg = isAuto && this._rng.next() < 0.85 && this._leftLegChain.length >= 3 && this._rightLegChain.length >= 3;
+    const tHit = aimAtLeg ? this._rng.uniform(0.32, 0.40) : this._rng.uniform(0.36, 0.44);
+
+    let tgt;
+    if (aimAtLeg) {
+      // Pick near-side leg for side shots, random left/right leg for back/front shots
+      const useLeft = quad === 1 ? true : quad === 3 ? false : this._rng.next() < 0.5;
+      const chain = useLeft ? this._leftLegChain : this._rightLegChain;
+      // Interpolate across mid-thigh (1), knee (2), and upper shin (between 2 and 3)
+      const u = this._rng.uniform(0.60, 2.45);
+      const idx0 = Math.min(chain.length - 2, Math.floor(u));
+      const frac = u - idx0;
+      const b0 = 3 * chain[idx0];
+      const b1 = 3 * chain[idx0 + 1];
+      const lx = this.data.xpos[b0] * (1 - frac) + this.data.xpos[b1] * frac;
+      const ly = this.data.xpos[b0 + 1] * (1 - frac) + this.data.xpos[b1 + 1] * frac;
+      const lz = this.data.xpos[b0 + 2] * (1 - frac) + this.data.xpos[b1 + 2] * frac;
+      tgt = [
+        lx + 0.22 * pvx * tHit,
+        ly + 0.22 * pvy * tHit,
+        clamp(lz + this._rng.uniform(-0.03, 0.03), 0.22, 0.60),
+      ];
+    } else {
+      const predCore = [core[0] + 0.30 * pvx * tHit, core[1] + 0.30 * pvy * tHit, core[2]];
+      tgt = [predCore[0], predCore[1], predCore[2] + this._rng.uniform(-0.06, 0.08)];
+    }
+
     const qw = qpos[3], qx = qpos[4], qy = qpos[5], qz = qpos[6];
     const robotYaw = Math.atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz));
-    const azim = robotYaw + quad * (0.5 * Math.PI) + this._rng.uniform(-0.55, 0.55);
+    const azSpread = aimAtLeg ? 0.38 : 0.55;
+    const azim = robotYaw + quad * (0.5 * Math.PI) + this._rng.uniform(-azSpread, azSpread);
     const dist = this._rng.uniform(1.00, 1.25);
-    const z0 = predCore[2] + this._rng.uniform(-0.08, 0.18);
-    const startPos = [predCore[0] + dist * Math.cos(azim), predCore[1] + dist * Math.sin(azim), z0];
+    const z0 = aimAtLeg
+      ? Math.max(0.22, tgt[2] + this._rng.uniform(-0.04, 0.14))
+      : tgt[2] + this._rng.uniform(-0.08, 0.18);
+    const startPos = [tgt[0] + dist * Math.cos(azim), tgt[1] + dist * Math.sin(azim), z0];
 
-    const tgt = [predCore[0], predCore[1], predCore[2] + this._rng.uniform(-0.06, 0.08)];
     const vx = (tgt[0] - startPos[0]) / tHit;
     const vy = (tgt[1] - startPos[1]) / tHit;
     const vz = (tgt[2] - startPos[2] + 0.5 * 9.81 * tHit * tHit) / tHit;
@@ -669,7 +726,7 @@ export class G1WasmEnv {
 
   manualThrow(direction = 'RANDOM', origin = null, aimDir = null) {
     if (this.done || this._exploded || this._medQposAdr < 0) return;
-    const effMass = this.medBallMass > 0.05 ? this.medBallMass : 3.2;
+    const effMass = this.medBallMass > 0.05 ? this.medBallMass : 1.0;
     this.setMedMass(effMass);
 
     if (origin && origin.length === 3) {
@@ -752,10 +809,8 @@ export class G1WasmEnv {
     }
 
     const dirMap = { FRONT: 0, LEFT: 1, BACK: 2, RIGHT: 3 };
-    if (direction in dirMap) {
-      this._medQuadQueue = [dirMap[direction]];
-    }
-    this._launchMedBall();
+    const forcedQuad = direction in dirMap ? dirMap[direction] : null;
+    this._launchMedBall(false, forcedQuad);
     this.mj.mj_forward(this.model, this.data);
   }
 
@@ -929,7 +984,7 @@ export class G1WasmEnv {
     if (this.medBallMass > 0.0 && this._medQposAdr >= 0) {
       const simT = this.stepCount * this.dt;
       if (!this._medActive && simT >= this._medNextLaunchT) {
-        this._launchMedBall();
+        this._launchMedBall(true);
       } else if (this._medActive) {
         this._medFlightT += this.dt;
         const parkT = Math.min(1.05, Math.max(0.80, this.medBallInterval[1]));
@@ -952,10 +1007,11 @@ export class G1WasmEnv {
     const everR = [false, false, false, false, false];
     const everF = [false, false, false, false, false];
     const dtSub = 0.002;
-    const solidThresh = Math.max(3.0, 2.4 * this.medBallMass);
+    const solidThresh = Math.max(1.8, 2.2 * this.medBallMass);
 
     let medPeakForce = 0.0;
     let medHitIsArm = false;
+    let medHitBodyId = -1;
     let medHitBall = false;
     let medTouchedFloor = false;
     const crashPeakByPart = { torso: 0, head: 0, arm: 0, leg: 0 };
@@ -1000,6 +1056,7 @@ export class G1WasmEnv {
               if (fNorm > medPeakForce) {
                 medPeakForce = fNorm;
                 medHitIsArm = this._armGeoms.has(otherMed);
+                medHitBodyId = this.model.geom_bodyid[otherMed];
               }
             }
           }
@@ -1067,16 +1124,60 @@ export class G1WasmEnv {
       this._prevBallHand[i] = hNow;
     }
 
-    // Medicine ball slamming robot torso/arms
+    // Medicine ball slamming robot torso/arms/legs -> heavy thump + a couple of sparks from a closeby joint!
     if (medPeakForce > 45.0 && this._medHitAudioCd <= 0 && this._medQposAdr >= 0) {
       const qa = this._medQposAdr;
+      const mx = this.data.qpos[qa], my = this.data.qpos[qa + 1], mz = this.data.qpos[qa + 2];
+      const medInten = clamp(medPeakForce / 520.0, 0.32, 1.0);
       this.audioEvents.push({
         type: 'medhit',
-        intensity: clamp(medPeakForce / 520.0, 0.32, 1.0),
+        intensity: medInten,
         mass: this.medBallMass,
         isArm: medHitIsArm,
-        pos: [this.data.qpos[qa], this.data.qpos[qa + 1], this.data.qpos[qa + 2]],
+        pos: [mx, my, mz],
       });
+
+      if (!this._exploded && this._hitJointBodyIds.length > 0) {
+        // Locate impact midpoint and pick the nearest articulated joint (shoulder, elbow, waist, hip, knee, neck)
+        let ix = mx, iy = my, iz = mz;
+        if (medHitBodyId >= 0) {
+          const hb = 3 * medHitBodyId;
+          ix = 0.5 * (mx + this.data.xpos[hb]);
+          iy = 0.5 * (my + this.data.xpos[hb + 1]);
+          iz = 0.5 * (mz + this.data.xpos[hb + 2]);
+        }
+        let bestBi = this._hitJointBodyIds[0];
+        let bestD2 = Infinity;
+        for (let k = 0; k < this._hitJointBodyIds.length; k++) {
+          const bi = this._hitJointBodyIds[k];
+          const jx = this.data.xpos[3 * bi];
+          const jy = this.data.xpos[3 * bi + 1];
+          const jz = this.data.xpos[3 * bi + 2];
+          const d2 = (jx - ix) * (jx - ix) + (jy - iy) * (jy - iy) + (jz - iz) * (jz - iz);
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestBi = bi;
+          }
+        }
+        const jx = this.data.xpos[3 * bestBi];
+        const jy = this.data.xpos[3 * bestBi + 1];
+        const jz = Math.max(0.04, this.data.xpos[3 * bestBi + 2]);
+        const tb = 3 * this._torsoBid;
+        const ox = jx - this.data.xpos[tb];
+        const oy = jy - this.data.xpos[tb + 1];
+        const oz = (jz - this.data.xpos[tb + 2]) * 0.35 + 0.35;
+        const oLen = Math.hypot(ox, oy, oz) || 1.0;
+        this.audioEvents.push({
+          type: 'spark',
+          compact: true,
+          delay: 0.018,
+          intensity: clamp(0.50 + 0.42 * medInten, 0.50, 0.92),
+          count: 5 + Math.round(medInten * 4) + Math.floor(Math.random() * 3), // 5–11 crisp joint sparks
+          pos: [jx, jy, jz],
+          dir: [ox / oLen, oy / oLen, oz / oLen],
+        });
+      }
+
       this._medHitAudioCd = 0.22;
     }
 

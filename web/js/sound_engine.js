@@ -1338,16 +1338,20 @@ export class JugglingSoundEngine {
    */
   _playSpark(ev, sp, pan, distGain = 1.0) {
     const ctx = this.ctx;
-    const now = ctx.currentTime;
+    const startDelay = clamp(ev.delay || 0, 0, 0.15);
+    const now = ctx.currentTime + startDelay;
+    const compact = Boolean(ev.compact);
     const inten = clamp(ev.intensity || 0.75, 0.30, 1.0);
-    const dest = this._makeVoiceDest(pan, 0.28 * inten, distGain);
+    const dest = this._makeVoiceDest(pan, (compact ? 0.34 : 0.28) * inten, distGain);
 
-    // 2 to 5 rapid irregular electric arc zaps & sputters over 15-135 ms
-    const nZaps = 2 + Math.floor(Math.random() * 4);
+    // Compact hit sparks: 1-2 crisp short electrical snaps; floor-crash short-circuit: 2-5 sputtering zaps
+    const nZaps = compact
+      ? (1 + (Math.random() < 0.7 ? 1 : 0))
+      : (2 + Math.floor(Math.random() * 4));
     let t = now;
     for (let z = 0; z < nZaps; z++) {
-      const zapG = inten * (z === 0 ? 1.0 : 0.45 + Math.random() * 0.55);
-      const dur = 0.016 + Math.random() * 0.028;
+      const zapG = inten * (z === 0 ? 1.0 : 0.48 + Math.random() * 0.45);
+      const dur = compact ? (0.012 + Math.random() * 0.018) : (0.016 + Math.random() * 0.028);
 
       // A. High-voltage 110-175 Hz electric arc buzz harshly bandpassed into crisp zap!
       const arc = ctx.createOscillator();
@@ -1406,14 +1410,14 @@ export class JugglingSoundEngine {
     // D. Trailing hot-ember sizzle fizzle
     this._playNoiseBurst(
       this._whiteBuf,
-      now + 0.006,
+      now + 0.005,
       dest,
       'highpass',
       4600,
       0.8,
-      0.14 * inten,
-      0.003,
-      0.065 + Math.random() * 0.065
+      (compact ? 0.17 : 0.14) * inten,
+      0.0025,
+      compact ? (0.038 + Math.random() * 0.032) : (0.065 + Math.random() * 0.065)
     );
   }
 

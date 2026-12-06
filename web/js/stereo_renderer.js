@@ -674,67 +674,85 @@ export class JugglingStudioRenderer {
     this._sparkGen[idx] = gen;
   }
 
-  emitSparkBurst(worldPos, count = 26, intensity = 0.85) {
+  emitSparkBurst(worldPos, count = 26, intensity = 0.85, compact = false, outDir = null) {
     if (!worldPos) return;
     const ox = worldPos[0];
     const oy = worldPos[1];
     const oz = Math.max(0.025, worldPos[2]);
 
     // Primary high-velocity directional welding/short-circuit jet (tight realistic spray cone!)
-    const jetAz = Math.random() * Math.PI * 2;
-    const jetEl = 0.25 + Math.random() * 0.85;
-    const jx = Math.cos(jetEl) * Math.cos(jetAz);
-    const jy = Math.cos(jetEl) * Math.sin(jetAz);
-    const jz = Math.sin(jetEl);
+    let jx, jy, jz;
+    if (outDir && outDir.length === 3) {
+      const dLen = Math.hypot(outDir[0], outDir[1], outDir[2]) || 1.0;
+      jx = outDir[0] / dLen + (Math.random() - 0.5) * 0.45;
+      jy = outDir[1] / dLen + (Math.random() - 0.5) * 0.45;
+      jz = Math.max(0.15, outDir[2] / dLen + (Math.random() - 0.35) * 0.45);
+      const jLen = Math.hypot(jx, jy, jz) || 1.0;
+      jx /= jLen; jy /= jLen; jz /= jLen;
+    } else {
+      const jetAz = Math.random() * Math.PI * 2;
+      const jetEl = 0.25 + Math.random() * 0.85;
+      jx = Math.cos(jetEl) * Math.cos(jetAz);
+      jy = Math.cos(jetEl) * Math.sin(jetAz);
+      jz = Math.sin(jetEl);
+    }
 
-    const n = Math.min(84, Math.max(16, Math.round(count * 1.45)));
+    const n = compact
+      ? clamp(Math.round(count), 4, 12)
+      : Math.min(84, Math.max(16, Math.round(count * 1.45)));
     for (let k = 0; k < n; k++) {
       // Mix: 55% tight fast directional jet, 30% medium spray, 15% heavier slower glowing embers
       const r = Math.random();
       let vx, vy, vz, speed, drag, maxLife, width, temp, canFork;
       if (r < 0.55) {
         // Fast incandescent shower streaks
-        const spread = 0.42;
+        const spread = compact ? 0.52 : 0.42;
         vx = jx + (Math.random() * 2 - 1) * spread;
         vy = jy + (Math.random() * 2 - 1) * spread;
         vz = jz + (Math.random() * 2 - 0.65) * spread;
-        speed = (2.6 + Math.random() * 4.4) * (0.70 + 0.45 * intensity);
-        drag = 2.8 + Math.random() * 2.2;
-        maxLife = 0.18 + Math.random() * 0.36;
-        width = 0.0085 + Math.random() * 0.0065;
+        speed = compact
+          ? (1.7 + Math.random() * 2.4) * (0.75 + 0.35 * intensity)
+          : (2.6 + Math.random() * 4.4) * (0.70 + 0.45 * intensity);
+        drag = compact ? (3.2 + Math.random() * 2.0) : (2.8 + Math.random() * 2.2);
+        maxLife = compact ? (0.14 + Math.random() * 0.22) : (0.18 + Math.random() * 0.36);
+        width = compact ? (0.0075 + Math.random() * 0.005) : (0.0085 + Math.random() * 0.0065);
         temp = 0.94 + Math.random() * 0.22;
-        canFork = Math.random() < 0.26 ? 1 : 0;
+        canFork = Math.random() < (compact ? 0.14 : 0.26) ? 1 : 0;
       } else if (r < 0.85) {
         // Wide chaotic short-circuit splash droplets
-        vx = (Math.random() * 2 - 1) * 1.1;
-        vy = (Math.random() * 2 - 1) * 1.1;
-        vz = 0.25 + Math.random() * 1.1;
-        speed = (1.6 + Math.random() * 3.4) * (0.65 + 0.45 * intensity);
-        drag = 2.4 + Math.random() * 1.9;
-        maxLife = 0.24 + Math.random() * 0.44;
-        width = 0.0095 + Math.random() * 0.0070;
+        vx = (compact ? jx * 0.45 : 0) + (Math.random() * 2 - 1) * 1.05;
+        vy = (compact ? jy * 0.45 : 0) + (Math.random() * 2 - 1) * 1.05;
+        vz = 0.22 + Math.random() * 1.05;
+        speed = compact
+          ? (1.2 + Math.random() * 1.9) * (0.75 + 0.35 * intensity)
+          : (1.6 + Math.random() * 3.4) * (0.65 + 0.45 * intensity);
+        drag = compact ? (2.8 + Math.random() * 1.8) : (2.4 + Math.random() * 1.9);
+        maxLife = compact ? (0.18 + Math.random() * 0.26) : (0.24 + Math.random() * 0.44);
+        width = compact ? (0.008 + Math.random() * 0.0055) : (0.0095 + Math.random() * 0.0070);
         temp = 0.90 + Math.random() * 0.22;
-        canFork = Math.random() < 0.22 ? 1 : 0;
+        canFork = Math.random() < (compact ? 0.12 : 0.22) ? 1 : 0;
       } else {
         // Heavier, longer-burning molten globs that bounce & skitter across the concrete floor
-        vx = jx * 0.5 + (Math.random() * 2 - 1) * 0.85;
-        vy = jy * 0.5 + (Math.random() * 2 - 1) * 0.85;
-        vz = 0.45 + Math.random() * 0.95;
-        speed = (1.1 + Math.random() * 2.2) * (0.70 + 0.40 * intensity);
-        drag = 1.6 + Math.random() * 1.1;
-        maxLife = 0.50 + Math.random() * 0.54;
-        width = 0.012 + Math.random() * 0.0065;
+        vx = jx * 0.55 + (Math.random() * 2 - 1) * 0.80;
+        vy = jy * 0.55 + (Math.random() * 2 - 1) * 0.80;
+        vz = 0.38 + Math.random() * 0.85;
+        speed = compact
+          ? (0.9 + Math.random() * 1.5) * (0.75 + 0.30 * intensity)
+          : (1.1 + Math.random() * 2.2) * (0.70 + 0.40 * intensity);
+        drag = compact ? (2.0 + Math.random() * 1.1) : (1.6 + Math.random() * 1.1);
+        maxLife = compact ? (0.28 + Math.random() * 0.26) : (0.50 + Math.random() * 0.54);
+        width = compact ? (0.0095 + Math.random() * 0.005) : (0.012 + Math.random() * 0.0065);
         temp = 0.84 + Math.random() * 0.20;
-        canFork = Math.random() < 0.14 ? 1 : 0;
+        canFork = Math.random() < (compact ? 0.08 : 0.14) ? 1 : 0;
       }
       const vLen = Math.hypot(vx, vy, vz) + 1e-4;
       this._spawnSingleSpark(
-        ox + (Math.random() - 0.5) * 0.025,
-        oy + (Math.random() - 0.5) * 0.025,
-        oz + Math.random() * 0.025,
+        ox + (Math.random() - 0.5) * 0.022,
+        oy + (Math.random() - 0.5) * 0.022,
+        oz + Math.random() * 0.022,
         (vx / vLen) * speed,
         (vy / vLen) * speed,
-        Math.max(0.22, (vz / vLen) * speed),
+        Math.max(0.18, (vz / vLen) * speed),
         maxLife,
         drag,
         width,
@@ -745,44 +763,50 @@ export class JugglingStudioRenderer {
     }
 
     // Spawn 1-2 jagged blue-white electric arc filaments right across the short-circuiting joint!
-    const nArcs = intensity > 0.78 ? 2 : 1;
+    const nArcs = compact ? 1 : (intensity > 0.78 ? 2 : 1);
     for (let a = 0; a < nArcs; a++) {
       const arc = this._arcs[this._arcCursor];
       this._arcCursor = (this._arcCursor + 1) % MAX_ARCS;
-      const len = 0.07 + Math.random() * 0.13 * clamp(intensity, 0.5, 1.3);
+      const len = compact
+        ? (0.045 + Math.random() * 0.055)
+        : (0.07 + Math.random() * 0.13 * clamp(intensity, 0.5, 1.3));
       const az = Math.random() * Math.PI * 2;
       const el = (Math.random() - 0.25) * 1.2;
       arc.active = true;
-      arc.maxLife = 0.075 + Math.random() * 0.085;
+      arc.maxLife = compact ? (0.055 + Math.random() * 0.045) : (0.075 + Math.random() * 0.085);
       arc.life = arc.maxLife;
-      arc.ax = ox + (Math.random() - 0.5) * 0.02;
-      arc.ay = oy + (Math.random() - 0.5) * 0.02;
-      arc.az = oz + Math.random() * 0.02;
+      arc.ax = ox + (Math.random() - 0.5) * 0.018;
+      arc.ay = oy + (Math.random() - 0.5) * 0.018;
+      arc.az = oz + Math.random() * 0.018;
       arc.bx = arc.ax + Math.cos(el) * Math.cos(az) * len;
       arc.by = arc.ay + Math.cos(el) * Math.sin(az) * len;
       arc.bz = Math.max(0.015, arc.az + Math.sin(el) * len);
-      arc.width = 0.006 + Math.random() * 0.005;
-      arc.jitter = 0.014 + Math.random() * 0.016;
+      arc.width = compact ? (0.0045 + Math.random() * 0.0035) : (0.006 + Math.random() * 0.005);
+      arc.jitter = compact ? (0.009 + Math.random() * 0.010) : (0.014 + Math.random() * 0.016);
     }
 
     // Brief optical plasma core flare right at the arc contact point
     const fl = this._arcFlares[this._arcFlareIdx];
     this._arcFlareIdx = (this._arcFlareIdx + 1) % this._arcFlares.length;
-    fl.sprite.position.set(ox, oy, oz + 0.015);
-    fl.maxLife = 0.045 + Math.random() * 0.040;
+    fl.sprite.position.set(ox, oy, oz + 0.012);
+    fl.maxLife = compact ? (0.035 + Math.random() * 0.028) : (0.045 + Math.random() * 0.040);
     fl.life = fl.maxLife;
-    fl.peakScale = (0.095 + Math.random() * 0.085) * clamp(intensity, 0.6, 1.25);
+    fl.peakScale = compact
+      ? (0.062 + Math.random() * 0.038) * clamp(intensity, 0.65, 1.15)
+      : (0.095 + Math.random() * 0.085) * clamp(intensity, 0.6, 1.25);
     fl.sprite.scale.set(fl.peakScale, fl.peakScale, 1);
-    fl.mat.opacity = 0.95;
+    fl.mat.opacity = compact ? 0.85 : 0.95;
     fl.sprite.visible = true;
 
-    // Trigger dynamic electric-arc PointLight flash illuminating the fallen chassis & floor
+    // Trigger dynamic electric-arc PointLight flash illuminating the chassis & floor
     const slot = this._arcLights[this._arcLightIdx];
     this._arcLightIdx = (this._arcLightIdx + 1) % this._arcLights.length;
-    slot.light.position.set(ox, oy, oz + 0.05);
-    slot.maxLife = 0.075 + Math.random() * 0.065;
+    slot.light.position.set(ox, oy, oz + 0.04);
+    slot.maxLife = compact ? (0.055 + Math.random() * 0.035) : (0.075 + Math.random() * 0.065);
     slot.life = slot.maxLife;
-    slot.peak = (5.2 + Math.random() * 3.8) * (0.65 + 0.55 * intensity);
+    slot.peak = compact
+      ? (2.4 + Math.random() * 1.6) * (0.70 + 0.45 * intensity)
+      : (5.2 + Math.random() * 3.8) * (0.65 + 0.55 * intensity);
     slot.light.intensity = slot.peak;
   }
 
