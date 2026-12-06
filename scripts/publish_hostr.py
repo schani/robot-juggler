@@ -39,7 +39,6 @@ EXCLUDED_FILES = {
     "concepts.html",
     "voices.html",
     "medball_lab.html",
-    "js/medball_prototype.js",
 }
 EXCLUDED_DIRS = {
     "assets/concepts",
