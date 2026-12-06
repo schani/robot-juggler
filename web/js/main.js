@@ -7,11 +7,11 @@
  */
 
 import loadMujoco from '../vendor/mujoco/mujoco.js';
-import { G1WasmEnv } from './sim_env.js?v=mob13';
+import { G1WasmEnv } from './sim_env.js?v=aud4';
 import { RoleStudentPolicy } from './policy.js?v=mob13';
 import { PinholeStereoCamera } from './stereo_camera.js?v=mob13';
 import { JugglingStudioRenderer } from './stereo_renderer.js?v=mob13';
-import { JugglingSoundEngine } from './sound_engine.js?v=aud1';
+import { JugglingSoundEngine } from './sound_engine.js?v=aud3';
 
 const BEST_STORAGE_KEY = 'g1_juggler_best_catches_v1';
 

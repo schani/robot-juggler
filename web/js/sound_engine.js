@@ -955,6 +955,24 @@ export class JugglingSoundEngine {
     return gainNode;
   }
 
+  /** High-passed voice destination (24 dB/oct cascaded Butterworth HPF) to eliminate muddy sub-bass. */
+  _makeHighPassedDest(pan, hpHz, hallSendGain = 0.0, distGain = 1.0) {
+    const ctx = this.ctx;
+    const dest = this._makeVoiceDest(pan, hallSendGain, distGain);
+    if (!hpHz || hpHz <= 0) return dest;
+    const hp1 = ctx.createBiquadFilter();
+    hp1.type = 'highpass';
+    hp1.frequency.value = hpHz;
+    hp1.Q.value = 0.707;
+    const hp2 = ctx.createBiquadFilter();
+    hp2.type = 'highpass';
+    hp2.frequency.value = hpHz;
+    hp2.Q.value = 0.707;
+    hp1.connect(hp2);
+    hp2.connect(dest);
+    return hp1;
+  }
+
   _playModalBank(exciterBuf, startTime, dest, modes, gainScale = 1.0, rate = 1.0, useSoftClip = false) {
     const ctx = this.ctx;
     const src = ctx.createBufferSource();
@@ -1469,138 +1487,153 @@ export class JugglingSoundEngine {
   }
 
   /**
-   * 7. REALISTIC HEAVY HUMANOID ROBOT FALLING & CRASHING ONTO CONCRETE:
-   *    Unmistakable 35 kg Unitree G1 slamming onto studio concrete — punchy low + upper-bass
-   *    floor thud (clearly audible on laptop speakers & headphones alike), hard composite/aluminum
-   *    chassis SMACK-CLANK, heavy articulated limb clunks, and brief gearbox stall-cutout!
+   * 7. WEIGHTED LAB-FLOOR ROBOT FALL & CRASH:
+   *    35 kg Unitree G1 slamming onto dense gridded robotics-lab floor tiles — steep 95 Hz
+   *    24 dB/oct HPF eliminates muddy sub-bass while delivering loud, unmistakable floor impact:
+   *    tight 115–220 Hz upper-bass deck thump, crisp ABS shell smack/crack (700 Hz–3.2 kHz),
+   *    heavy bolted cast-aluminum frame clank, articulated limb settles, and actuator stall-cutout.
    */
   _playCrash(ev, sp, pan, distGain = 1.0) {
     const ctx = this.ctx;
     const now = ctx.currentTime;
     const inten = clamp(ev.intensity || 0.85, 0.35, 1.0);
+    // Lift mid-force falls (e.g. 0.4–0.6) so floor hits read clearly over Clank-O speech & sparks
+    const punch = Math.pow(inten, 0.62);
     const part = ev.part || 'torso';
-    const dest = this._makeVoiceDest(pan, 0.52 * inten, distGain * 1.42);
 
-    const cfg = {
-      torso: { subF: 58,  punchF: 135, frameF: 215, shellF: 780,  subG: 1.55, clunkG: 1.30, crunchG: 1.15 },
-      leg:   { subF: 74,  punchF: 165, frameF: 260, shellF: 940,  subG: 1.30, clunkG: 1.18, crunchG: 1.05 },
-      arm:   { subF: 94,  punchF: 205, frameF: 325, shellF: 1180, subG: 0.98, clunkG: 1.08, crunchG: 0.95 },
-      head:  { subF: 112, punchF: 245, frameF: 390, shellF: 1420, subG: 0.90, clunkG: 1.05, crunchG: 1.00 },
-    }[part] || { subF: 68, punchF: 155, frameF: 245, shellF: 880, subG: 1.40, clunkG: 1.20, crunchG: 1.08 };
+    const ps = {
+      torso: { fMul: 1.00, gMul: 1.05, weight: 1.00, settles: 3 },
+      leg:   { fMul: 1.22, gMul: 0.92, weight: 0.72, settles: 2 },
+      arm:   { fMul: 1.52, gMul: 0.82, weight: 0.45, settles: 2 },
+      head:  { fMul: 1.78, gMul: 0.78, weight: 0.38, settles: 1 },
+    }[part] || { fMul: 1.00, gMul: 1.05, weight: 1.00, settles: 3 };
 
-    // A. Visceral concrete-floor slam punch (sweeping body thump + laptop-audible upper-bass slap!)
-    const thump = ctx.createOscillator();
-    thump.type = 'triangle';
-    thump.frequency.setValueAtTime(cfg.punchF * jitter(0.06) * sp, now);
-    thump.frequency.exponentialRampToValueAtTime(Math.max(32, cfg.subF * 0.72) * sp, now + 0.14);
-    const gThump = ctx.createGain();
-    gThump.gain.setValueAtTime(0.0001, now);
-    gThump.gain.linearRampToValueAtTime(0.72 * cfg.subG * inten, now + 0.003);
-    gThump.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-    thump.connect(gThump);
-    gThump.connect(dest);
-    thump.start(now);
-    thump.stop(now + 0.25);
+    const dest = this._makeHighPassedDest(pan, 95, 0.22 * punch, distGain * 1.85 * ps.gMul);
+
+    // A. Tight, punchy non-sub floor-deck thump (115–220 Hz, fast 55ms decay — zero sub boom!)
+    if (ps.weight >= 0.42) {
+      const thump = ctx.createOscillator();
+      thump.type = 'triangle';
+      const fHi = clamp(195 * ps.fMul * jitter(0.06) * sp, 110, 420);
+      const fLo = clamp(106 * ps.fMul * sp, 95, 240);
+      thump.frequency.setValueAtTime(fHi, now);
+      thump.frequency.exponentialRampToValueAtTime(fLo, now + 0.048);
+      const gThump = ctx.createGain();
+      gThump.gain.setValueAtTime(0.0001, now);
+      gThump.gain.linearRampToValueAtTime(0.68 * ps.weight * punch, now + 0.002);
+      gThump.gain.exponentialRampToValueAtTime(0.0008, now + 0.068);
+      thump.connect(gThump);
+      gThump.connect(dest);
+      thump.start(now);
+      thump.stop(now + 0.08);
+    }
 
     this._playModalBank(
-      this._hertzHeavyBuf,
+      this._hertzMedBuf,
       now,
       dest,
       [
-        { f: cfg.subF * jitter(0.06) * sp,        q: 1.6, g: cfg.subG },
-        { f: cfg.punchF * jitter(0.07) * sp,      q: 1.8, g: cfg.subG * 0.92 },
-        { f: cfg.punchF * 1.95 * jitter(0.08) * sp, q: 2.0, g: cfg.subG * 0.56 },
+        { f: 122 * ps.fMul * jitter(0.06) * sp, q: 1.9, g: 1.35 * ps.weight },
+        { f: 215 * ps.fMul * jitter(0.07) * sp, q: 2.4, g: 1.15 * (0.45 + 0.55 * ps.weight) },
       ],
-      1.25 * inten,
-      0.82 + 0.22 * inten,
+      1.35 * punch,
+      0.98,
       true
     );
     this._playNoiseBurst(
       this._pinkBuf,
       now,
       dest,
-      'lowpass',
-      (280 + 160 * inten) * sp,
-      0.90,
-      1.15 * cfg.subG * inten,
-      0.0015,
-      0.13 + 0.05 * inten
+      'bandpass',
+      195 * ps.fMul * sp,
+      1.05,
+      0.78 * ps.weight * punch,
+      0.0008,
+      0.044
     );
 
-    // B. Hard molded ABS/polycarbonate/aluminum shell SMACK-CRUNCH on concrete (cuts right through voice!)
+    // B. Loud, crisp ABS/polycarbonate shell SMACK + hard floor-contact crack (cuts right through speech!)
     this._playNoiseBurst(
       this._pinkBuf,
       now,
       dest,
       'bandpass',
-      cfg.shellF * jitter(0.14) * sp,
-      0.65,
-      1.20 * cfg.crunchG * inten,
-      0.0006,
-      0.044 + 0.020 * inten
+      840 * ps.fMul * jitter(0.12) * sp,
+      0.72,
+      1.42 * punch,
+      0.0004,
+      0.030 + 0.012 * inten
     );
-    // Crisp concrete-chassis contact crack
     this._playNoiseBurst(
       this._whiteBuf,
       now,
       dest,
       'bandpass',
-      (1650 + 850 * inten) * jitter(0.15) * sp,
-      0.75,
-      0.78 * cfg.crunchG * inten,
-      0.0003,
-      0.018 + 0.010 * inten
+      2350 * jitter(0.15) * sp,
+      0.85,
+      0.92 * punch,
+      0.00025,
+      0.015 + 0.006 * inten
     );
 
-    // C. Solid bolted cast-aluminum frame & actuator-housing CLANK (inharmonic low-mid Q -> heavy machine!)
-    const frameModes = [
-      { f: cfg.frameF * 1.00 * jitter(0.08) * sp, q: 5.5,  g: 1.05 * jitter(0.20) },
-      { f: cfg.frameF * 1.78 * jitter(0.09) * sp, q: 7.2,  g: 0.86 * jitter(0.22) },
-      { f: cfg.frameF * 2.94 * jitter(0.09) * sp, q: 8.8,  g: 0.64 * jitter(0.25) },
-      { f: cfg.frameF * 4.52 * jitter(0.10) * sp, q: 9.5,  g: 0.42 * jitter(0.28) },
-      { f: cfg.frameF * 6.40 * jitter(0.11) * sp, q: 9.0,  g: 0.24 * jitter(0.30) },
-    ];
+    // C. Heavy bolted cast-aluminum frame & actuator-housing CLANK (unmistakable 35 kg machine!)
+    const f0 = 255 * ps.fMul;
     this._playModalBank(
       this._hertzSharpBuf,
       now,
       dest,
-      frameModes,
-      cfg.clunkG * inten,
-      0.94 + 0.24 * inten,
+      [
+        { f: f0 * 1.00 * jitter(0.07) * sp, q: 5.5, g: 1.15 },
+        { f: f0 * 1.78 * jitter(0.08) * sp, q: 7.2, g: 0.96 },
+        { f: f0 * 2.95 * jitter(0.09) * sp, q: 8.5, g: 0.72 },
+        { f: f0 * 4.50 * jitter(0.10) * sp, q: 8.0, g: 0.44 },
+        { f: f0 * 6.40 * jitter(0.11) * sp, q: 7.5, g: 0.24 },
+      ],
+      1.42 * punch,
+      1.04,
       true
     );
 
-    // D. Clumsy heavy articulated secondary limb thud + internal gearbox/battery pack clunk-rattle!
-    const settles = [
-      { dt: 0.036 + Math.random() * 0.022, panOff: -0.20, f: cfg.frameF * 1.32, shellF: 720,  g: 0.78, heavy: true  },
-      { dt: 0.092 + Math.random() * 0.036, panOff:  0.24, f: cfg.frameF * 1.92, shellF: 980,  g: 0.54, heavy: false },
-      { dt: 0.172 + Math.random() * 0.048, panOff: -0.15, f: cfg.frameF * 2.48, shellF: 1240, g: 0.36, heavy: false },
-    ];
-    for (const s of settles) {
-      const sDest = this._makeVoiceDest(clamp(pan + s.panOff, -0.92, 0.92), 0.30 * s.g, distGain * 1.25);
+    // D. Articulated secondary limb clatter & floor settles
+    for (let i = 0; i < ps.settles; i++) {
+      const dt = 0.036 + i * 0.052 + Math.random() * 0.020;
+      const sg = (0.76 * Math.pow(0.62, i)) * punch;
+      const sPan = clamp(pan + (i % 2 ? 0.24 : -0.24), -0.92, 0.92);
+      const sDest = this._makeHighPassedDest(sPan, 125, 0.12, distGain * 1.45 * ps.gMul);
       this._playModalBank(
-        s.heavy ? this._hertzHeavyBuf : this._hertzMedBuf,
-        now + s.dt,
+        this._hertzMedBuf,
+        now + dt,
         sDest,
         [
-          { f: (s.heavy ? cfg.punchF * 1.05 : s.f) * jitter(0.10) * sp, q: 2.5, g: s.heavy ? 1.05 : 0.80 },
-          { f: s.f * 1.88 * jitter(0.12) * sp,                          q: 6.8, g: 0.65 },
-          { f: s.f * 3.15 * jitter(0.12) * sp,                          q: 8.2, g: 0.38 },
+          { f: 185 * ps.fMul * jitter(0.09) * sp, q: 2.4, g: 0.78 * ps.weight },
+          { f: 370 * ps.fMul * jitter(0.10) * sp, q: 6.4, g: 0.76 },
+          { f: 820 * ps.fMul * jitter(0.12) * sp, q: 7.2, g: 0.48 },
         ],
-        s.g * inten,
-        0.95,
+        sg,
+        1.04,
         true
       );
       this._playNoiseBurst(
         this._pinkBuf,
-        now + s.dt,
+        now + dt,
         sDest,
         'bandpass',
-        s.shellF * jitter(0.16) * sp,
+        980 * jitter(0.15) * sp,
         0.90,
-        s.g * 0.88 * inten,
-        0.0006,
-        0.026
+        0.72 * sg,
+        0.0004,
+        0.020
+      );
+      this._playNoiseBurst(
+        this._whiteBuf,
+        now + dt,
+        sDest,
+        'bandpass',
+        2100 * jitter(0.16) * sp,
+        1.0,
+        0.38 * sg,
+        0.00025,
+        0.010
       );
     }
 

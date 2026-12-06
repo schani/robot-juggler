@@ -624,6 +624,14 @@ export class G1WasmEnv {
     this._medFloorCd = 0;
     this._crashPartCd = { torso: 0, head: 0, arm: 0, leg: 0 };
     this._prevCrashForce = { torso: 0, head: 0, arm: 0, leg: 0 };
+    this._partCrashCount = { torso: 0, head: 0, arm: 0, leg: 0 };
+    this._partAirSteps = { torso: 99, head: 99, arm: 99, leg: 99 };
+    if (!this._prevBodyXpos || this._prevBodyXpos.length !== this.data.xpos.length) {
+      this._prevBodyXpos = new Float32Array(this.data.xpos.length);
+      this._preBodyXpos = new Float32Array(this.data.xpos.length);
+    }
+    this._prevBodyXpos.set(this.data.xpos);
+    this._preBodyXpos.set(this.data.xpos);
     this._nextSparkT = 0.06;
     this._nextBinaryMilestone = 64;
     this._fallVoiceEmitted = false;
@@ -967,6 +975,7 @@ export class G1WasmEnv {
       preBallSpeed[i] = Math.hypot(this.data.qvel[va], this.data.qvel[va + 1], this.data.qvel[va + 2]);
     }
     const preMedVz = this._medQvelAdr >= 0 ? this.data.qvel[this._medQvelAdr + 2] : 0;
+    this._preBodyXpos.set(this.data.xpos);
 
     // 1. 20 ms motor latency + low-pass filter
     const newCtrl = this._actionToCtrl(action);
@@ -1016,6 +1025,7 @@ export class G1WasmEnv {
     let medTouchedFloor = false;
     const crashPeakByPart = { torso: 0, head: 0, arm: 0, leg: 0 };
     const crashPosByPart = { torso: null, head: null, arm: null, leg: null };
+    const crashDownVelByPart = { torso: 0, head: 0, arm: 0, leg: 0 };
 
     for (let sub = 0; sub < this.frameSkip; sub++) {
       this.mj.mj_step(this.model, this.data);
@@ -1070,9 +1080,14 @@ export class G1WasmEnv {
             this.mj.mj_contactForce(this.model, this.data, ci, this._cforceBuf);
             const fv = this._cforceBuf.GetView();
             const fNorm = Math.hypot(fv[0], fv[1], fv[2]);
+            const bid = this.model.geom_bodyid[og];
+            const zIdx = 3 * bid + 2;
+            const vDown = (this._prevBodyXpos[zIdx] - this._preBodyXpos[zIdx]) / this.dt;
+            if (vDown > crashDownVelByPart[part]) {
+              crashDownVelByPart[part] = vDown;
+            }
             if (fNorm > crashPeakByPart[part]) {
               crashPeakByPart[part] = fNorm;
-              const bid = this.model.geom_bodyid[og];
               crashPosByPart[part] = [
                 this.data.xpos[3 * bid],
                 this.data.xpos[3 * bid + 1],
@@ -1208,21 +1223,42 @@ export class G1WasmEnv {
     }
     this._prevMedFloor = medTouchedFloor;
 
-    // Robot torso / head / limbs crashing onto the studio floor (rising-edge or sharp slam spike only!)
+    // Robot torso / head / limbs crashing onto the studio floor — gated on genuine downward impact
+    // velocity + clean airborne separation so resting/twitching limbs on the floor NEVER re-trigger!
     const anyBodyFloorContact =
       crashPeakByPart.torso > 30 ||
       crashPeakByPart.head > 25 ||
       crashPeakByPart.arm > 30 ||
       crashPeakByPart.leg > 40;
-    const crashThresholds = { torso: 55, head: 35, arm: 40, leg: 55 };
-    const crashCooldowns = { torso: 0.28, head: 0.26, arm: 0.20, leg: 0.24 };
+    const crashThresholds = { torso: 80, head: 48, arm: 55, leg: 75 };
+    const minImpactVel = { torso: 0.55, head: 0.65, arm: 0.72, leg: 0.62 };
+    const crashCooldowns = { torso: 0.75, head: 0.70, arm: 0.55, leg: 0.65 };
+    const settledLongOnFloor = this._floorHitStep >= 0 && (this.stepCount - this._floorHitStep) > 55;
     if (!this._exploded) {
       for (const part of ['torso', 'head', 'arm', 'leg']) {
         const f = crashPeakByPart[part];
+        const vDown = crashDownVelByPart[part];
         const prevF = this._prevCrashForce[part];
-        const isFreshImpact = prevF < 25.0 || f > prevF * 2.2 + 120.0;
-        if (f > crashThresholds[part] && isFreshImpact && this._crashPartCd[part] <= 0) {
-          const crashInten = clamp(f / 650.0, 0.32, 1.0);
+        const count = this._partCrashCount[part];
+        const airSteps = this._partAirSteps[part];
+
+        const minV = count === 0 ? minImpactVel[part] : Math.max(1.30, minImpactVel[part] * 2.0);
+        const minF = count === 0 ? crashThresholds[part] : Math.max(165, crashThresholds[part] * 2.2);
+        const minAir = count === 0 ? 2 : 4;
+        const allowedAfterSettle = !settledLongOnFloor || vDown >= 1.85;
+
+        if (
+          count < 2 &&
+          allowedAfterSettle &&
+          f > minF &&
+          vDown >= minV &&
+          airSteps >= minAir &&
+          prevF < 18.0 &&
+          this._crashPartCd[part] <= 0
+        ) {
+          const vNorm = clamp(vDown / 2.6, 0.0, 1.0);
+          const fNormInt = clamp(f / 650.0, 0.0, 1.0);
+          const crashInten = clamp(0.65 * vNorm + 0.35 * fNormInt, 0.32, 1.0) * (count > 0 ? 0.72 : 1.0);
           this.audioEvents.push({
             type: 'crash',
             part,
@@ -1239,6 +1275,13 @@ export class G1WasmEnv {
             });
           }
           this._crashPartCd[part] = crashCooldowns[part];
+          this._partCrashCount[part] = count + 1;
+        }
+
+        if (f < 12.0) {
+          this._partAirSteps[part] = Math.min(99, airSteps + 1);
+        } else {
+          this._partAirSteps[part] = 0;
         }
         this._prevCrashForce[part] = f;
       }
@@ -1261,6 +1304,7 @@ export class G1WasmEnv {
         }
       }
     }
+    this._prevBodyXpos.set(this._preBodyXpos);
 
     // 4. Solid hit bookkeeping
     if (this._medActive && this._medThrowImpulse >= solidThresh) {
