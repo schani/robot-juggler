@@ -7,7 +7,7 @@
  */
 
 import loadMujoco from '../vendor/mujoco/mujoco.js';
-import { G1WasmEnv } from './sim_env.js?v=mb1';
+import { G1WasmEnv } from './sim_env.js?v=mb2';
 import { RoleStudentPolicy } from './policy.js?v=mob13';
 import { PinholeStereoCamera } from './stereo_camera.js?v=mob13';
 import { JugglingStudioRenderer } from './stereo_renderer.js?v=mb1';
@@ -734,7 +734,7 @@ async function main() {
     currXquat = new Float32Array(env.model.nbody * 4);
 
     bindUI();
-    // Optional URL override for testing (e.g. ?explodeProb=1); defaults to 0.10
+    // Optional URL override for testing (e.g. ?explodeProb=1); defaults to 0.20
     const probParam = new URLSearchParams(window.location.search).get('explodeProb');
     if (probParam !== null) {
       const parsedProb = parseFloat(probParam);

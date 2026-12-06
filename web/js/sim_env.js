@@ -125,7 +125,7 @@ export class G1WasmEnv {
     this.medBallMass = 1.0;
     this.medBallInterval = [1.1, 1.7];
     this.autoMed = true;
-    this.explodeProb = 0.10; // 10% chance a fallen robot explodes 1.0s after hitting the floor
+    this.explodeProb = 0.20; // 20% chance a fallen robot explodes 1.0s after hitting the floor
 
     // Write XML + 49 STL meshes into Emscripten virtual filesystem
     try { mj.FS.mkdir('/working'); } catch (_) {}
@@ -1353,7 +1353,7 @@ export class G1WasmEnv {
       this._evaluateEvents(everL, everR, everF);
     }
 
-    // 6. Delayed robot explosion (probability 0.1): 1.00 s (50 steps) after hitting the floor,
+    // 6. Delayed robot explosion (probability 0.2): 1.00 s (50 steps) after hitting the floor,
     //    blow apart into constituent parts and play out for at least 1.80 s (90 steps) after!
     const fallPz = this.data.qpos[2];
     const fallVz = this.data.qvel[2];
