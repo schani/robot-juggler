@@ -125,6 +125,7 @@ export class G1WasmEnv {
     this.medBallMass = 3.2;
     this.medBallInterval = [1.1, 1.7];
     this.autoMed = true;
+    this.explodeProb = 0.10; // 10% chance a fallen robot explodes 1.0s after hitting the floor
 
     // Write XML + 49 STL meshes into Emscripten virtual filesystem
     try { mj.FS.mkdir('/working'); } catch (_) {}
@@ -214,6 +215,10 @@ export class G1WasmEnv {
     this._pelvisBid = this._name2id(OBJ.mjOBJ_BODY, 'pelvis');
     this._torsoBid = this._name2id(OBJ.mjOBJ_BODY, 'torso_link');
     this._headBid = this._name2id(OBJ.mjOBJ_BODY, 'head_link');
+    this._leftShoulderBid = this._name2id(OBJ.mjOBJ_BODY, 'left_shoulder_pitch_link');
+    this._rightShoulderBid = this._name2id(OBJ.mjOBJ_BODY, 'right_shoulder_pitch_link');
+    if (this._leftShoulderBid < 0) this._leftShoulderBid = this._torsoBid;
+    if (this._rightShoulderBid < 0) this._rightShoulderBid = this._torsoBid;
     this._leftPalmSid = this._name2id(OBJ.mjOBJ_SITE, 'left_palm_center');
     this._rightPalmSid = this._name2id(OBJ.mjOBJ_SITE, 'right_palm_center');
 
@@ -239,16 +244,87 @@ export class G1WasmEnv {
     this._medQposAdr = medJid >= 0 ? m.jnt_qposadr[medJid] : -1;
     this._medQvelAdr = medJid >= 0 ? m.jnt_dofadr[medJid] : -1;
 
-    // Hand & floor geoms for contact detection
+    // Hand, floor & robot crash geoms for contact & audio detection
     this._floorGid = this._name2id(OBJ.mjOBJ_GEOM, 'floor');
     this._leftHandGeoms = new Set();
     this._rightHandGeoms = new Set();
+    this._geomCrashPart = new Map();
+    this._armGeoms = new Set();
     for (let g = 0; g < m.ngeom; g++) {
       const bname = this._id2name(OBJ.mjOBJ_BODY, m.geom_bodyid[g]);
       if (bname.startsWith('left_hand') || bname === 'left_wrist_yaw_link') {
         this._leftHandGeoms.add(g);
       } else if (bname.startsWith('right_hand') || bname === 'right_wrist_yaw_link') {
         this._rightHandGeoms.add(g);
+      }
+      if (
+        bname.includes('shoulder') ||
+        bname.includes('elbow') ||
+        bname.includes('wrist') ||
+        bname.includes('hand')
+      ) {
+        this._armGeoms.add(g);
+      }
+      // Non-foot robot body parts that produce metallic crash audio when slamming the floor
+      if (
+        bname &&
+        bname !== 'world' &&
+        !bname.startsWith('ball_') &&
+        bname !== 'med_ball' &&
+        !bname.includes('ankle_roll')
+      ) {
+        let part = 'torso';
+        if (bname.includes('head')) part = 'head';
+        else if (this._armGeoms.has(g)) part = 'arm';
+        else if (bname.includes('hip') || bname.includes('knee') || bname.includes('ankle')) part = 'leg';
+        this._geomCrashPart.set(g, part);
+      }
+    }
+
+    // Joint bodies eligible to spray electrical short-circuit sparks when the robot falls!
+    this._sparkJointBodyIds = [];
+    for (let bi = 1; bi < m.nbody; bi++) {
+      const bname = this._id2name(OBJ.mjOBJ_BODY, bi) || '';
+      if (
+        bname.includes('shoulder_pitch') ||
+        bname.includes('elbow') ||
+        bname.includes('wrist_roll') ||
+        bname.includes('hip_pitch') ||
+        bname.includes('knee') ||
+        bname.includes('ankle_pitch') ||
+        bname.includes('waist') ||
+        bname === 'torso_link' ||
+        bname === 'head_link'
+      ) {
+        this._sparkJointBodyIds.push(bi);
+      }
+    }
+
+    // Separate left arm, right arm, and leg/waist joint indices for physically-driven servo audio
+    this._legQvelIds = [];
+    this._legQposIds = [];
+    this._legActIds = [];
+    this._leftArmQvelIds = [];
+    this._leftArmQposIds = [];
+    this._leftArmActIds = [];
+    this._rightArmQvelIds = [];
+    this._rightArmQposIds = [];
+    this._rightArmActIds = [];
+    for (let i = 0; i < this.envCfg.robotJointNames.length; i++) {
+      const n = this.envCfg.robotJointNames[i];
+      const aid = this._name2id(OBJ.mjOBJ_ACTUATOR, n);
+      if (n.includes('hip') || n.includes('knee') || n.includes('ankle') || n.includes('waist')) {
+        this._legQvelIds.push(this._robotQvelIds[i]);
+        this._legQposIds.push(this._robotQposIds[i]);
+        this._legActIds.push(aid);
+      } else if (n.startsWith('left_')) {
+        this._leftArmQvelIds.push(this._robotQvelIds[i]);
+        this._leftArmQposIds.push(this._robotQposIds[i]);
+        this._leftArmActIds.push(aid);
+      } else if (n.startsWith('right_')) {
+        this._rightArmQvelIds.push(this._robotQvelIds[i]);
+        this._rightArmQposIds.push(this._robotQposIds[i]);
+        this._rightArmActIds.push(aid);
       }
     }
 
@@ -518,6 +594,26 @@ export class G1WasmEnv {
     this.done = false;
     this.fell = false;
     this.termReason = 'alive';
+
+    // Real-time physical audio event state & per-contact cooldowns
+    this.audioEvents = [];
+    this._prevBallFloor = [false, false, false, false, false];
+    this._ballFloorCd = [0, 0, 0, 0, 0];
+    this._ballHandCd = [0, 0, 0, 0, 0];
+    this._prevBallHand = [-1, -1, -1, 0, 1];
+    this._medHitAudioCd = 0;
+    this._medBallBallCd = 0;
+    this._prevMedFloor = false;
+    this._medFloorCd = 0;
+    this._crashPartCd = { torso: 0, head: 0, arm: 0, leg: 0 };
+    this._prevCrashForce = { torso: 0, head: 0, arm: 0, leg: 0 };
+    this._nextSparkT = 0.06;
+    this._nextBinaryMilestone = 64;
+    this._fallVoiceEmitted = false;
+    this._willExplode = Math.random() < this.explodeProb;
+    this._floorHitStep = -1;
+    this._explodeAtStep = -1;
+    this._exploded = false;
   }
 
   _launchMedBall() {
@@ -568,10 +664,11 @@ export class G1WasmEnv {
     this._medHitThisThrow = false;
     this._medThrowImpulse = 0.0;
     this.medLaunches += 1;
+    this.audioEvents.push({ type: 'whoosh', pos: startPos });
   }
 
-  manualThrow(direction = 'RANDOM', origin = null) {
-    if (this.done || this._medQposAdr < 0) return;
+  manualThrow(direction = 'RANDOM', origin = null, aimDir = null) {
+    if (this.done || this._exploded || this._medQposAdr < 0) return;
     const effMass = this.medBallMass > 0.05 ? this.medBallMass : 3.2;
     this.setMedMass(effMass);
 
@@ -584,18 +681,54 @@ export class G1WasmEnv {
         0.5 * (qpos[1] + this.data.xpos[tb + 1]),
         0.5 * (qpos[2] + this.data.xpos[tb + 2]),
       ];
-      let cx = origin[0] - core[0];
-      let cy = origin[1] - core[1];
-      const norm = Math.hypot(cx, cy);
-      if (norm < 1e-3) { cx = 1.0; cy = 0.0; }
-      else { cx /= norm; cy /= norm; }
 
-      const dist = 1.12;
-      const startPos = [core[0] + dist * cx, core[1] + dist * cy, core[2] + 0.08];
-      const tHit = 0.40;
-      const pvx = clamp(qvel[0], -1.2, 1.2);
-      const pvy = clamp(qvel[1], -1.2, 1.2);
-      const tgt = [core[0] + 0.30 * pvx * tHit, core[1] + 0.30 * pvy * tHit, core[2]];
+      let startPos, tgt, tHit;
+      if (aimDir && aimDir.length === 3) {
+        // True camera-aimed ballistic hurl: shoot directly along the camera's 3D look ray!
+        const dNorm = Math.hypot(aimDir[0], aimDir[1], aimDir[2]) || 1.0;
+        const dx = aimDir[0] / dNorm;
+        const dy = aimDir[1] / dNorm;
+        const dz = aimDir[2] / dNorm;
+
+        // Intersect camera ray with the front vertical plane of the robot (~0.14 m toward camera from spine)
+        const toCoreX = core[0] - origin[0];
+        const toCoreY = core[1] - origin[1];
+        const toCoreZ = core[2] - origin[2];
+        const horizLen2 = dx * dx + dy * dy;
+        const rawDist = horizLen2 > 0.04
+          ? (toCoreX * dx + toCoreY * dy) / horizLen2
+          : (toCoreX * dx + toCoreY * dy + toCoreZ * dz);
+        const rayDist = clamp(rawDist - 0.14, 0.70, 12.0);
+        tgt = [
+          origin[0] + dx * rayDist,
+          origin[1] + dy * rayDist,
+          Math.max(0.14, origin[2] + dz * rayDist - 0.09),
+        ];
+
+        // Launch cleanly along the sight ray with a tight, flat arc (no loopy high softball lob!)
+        const launchBack = clamp(rayDist - 0.45, 0.82, 1.22);
+        startPos = [
+          tgt[0] - dx * launchBack,
+          tgt[1] - dy * launchBack,
+          Math.max(0.16, tgt[2] - dz * launchBack),
+        ];
+        const flightDist = Math.hypot(tgt[0] - startPos[0], tgt[1] - startPos[1], tgt[2] - startPos[2]);
+        tHit = clamp(flightDist / 4.3, 0.18, 0.28);
+      } else {
+        let cx = origin[0] - core[0];
+        let cy = origin[1] - core[1];
+        const norm = Math.hypot(cx, cy);
+        if (norm < 1e-3) { cx = 1.0; cy = 0.0; }
+        else { cx /= norm; cy /= norm; }
+
+        const dist = 1.12;
+        startPos = [core[0] + dist * cx, core[1] + dist * cy, core[2] + 0.08];
+        tHit = 0.40;
+        const pvx = clamp(qvel[0], -1.2, 1.2);
+        const pvy = clamp(qvel[1], -1.2, 1.2);
+        tgt = [core[0] + 0.30 * pvx * tHit, core[1] + 0.30 * pvy * tHit, core[2]];
+      }
+
       const vx = (tgt[0] - startPos[0]) / tHit;
       const vy = (tgt[1] - startPos[1]) / tHit;
       const vz = (tgt[2] - startPos[2] + 0.5 * 9.81 * tHit * tHit) / tHit;
@@ -613,6 +746,7 @@ export class G1WasmEnv {
       this._medThrowImpulse = 0.0;
       this.medLaunches += 1;
       this._medCurrDir = 'USER CAM';
+      this.audioEvents.push({ type: 'whoosh', pos: startPos });
       this.mj.mj_forward(this.model, this.data);
       return;
     }
@@ -702,7 +836,83 @@ export class G1WasmEnv {
     return out;
   }
 
+  getJointMotionMetrics() {
+    const qvel = this.data.qvel;
+    const qpos = this.data.qpos;
+    const ctrl = this.data.ctrl;
+
+    let leftArmSpeed = 0.0;
+    let leftArmTorque = 0.0;
+    let rightArmSpeed = 0.0;
+    let rightArmTorque = 0.0;
+    let legSpeed = 0.0;
+    let legTorqueLoad = 0.0;
+
+    for (let i = 0; i < this._leftArmQvelIds.length; i++) {
+      leftArmSpeed += Math.abs(qvel[this._leftArmQvelIds[i]]);
+      const aid = this._leftArmActIds[i];
+      if (aid >= 0) leftArmTorque += Math.abs(ctrl[aid] - qpos[this._leftArmQposIds[i]]);
+    }
+    for (let i = 0; i < this._rightArmQvelIds.length; i++) {
+      rightArmSpeed += Math.abs(qvel[this._rightArmQvelIds[i]]);
+      const aid = this._rightArmActIds[i];
+      if (aid >= 0) rightArmTorque += Math.abs(ctrl[aid] - qpos[this._rightArmQposIds[i]]);
+    }
+    for (let i = 0; i < this._legQvelIds.length; i++) {
+      legSpeed += Math.abs(qvel[this._legQvelIds[i]]);
+      const aid = this._legActIds[i];
+      if (aid >= 0) legTorqueLoad += Math.abs(ctrl[aid] - qpos[this._legQposIds[i]]);
+    }
+    const xp = this.data.xpos;
+    const lb = 3 * this._leftShoulderBid;
+    const rb = 3 * this._rightShoulderBid;
+    const pb = 3 * this._pelvisBid;
+    const hb = 3 * (this._headBid >= 0 ? this._headBid : this._torsoBid);
+    return {
+      leftArmSpeed,
+      leftArmTorque,
+      rightArmSpeed,
+      rightArmTorque,
+      legSpeed,
+      legTorqueLoad,
+      leftArmPos: [xp[lb], xp[lb + 1], xp[lb + 2]],
+      rightArmPos: [xp[rb], xp[rb + 1], xp[rb + 2]],
+      pelvisPos: [xp[pb], xp[pb + 1], xp[pb + 2]],
+      headPos: [xp[hb], xp[hb + 1], xp[hb + 2]],
+    };
+  }
+
+  consumeAudioEvents() {
+    if (!this.audioEvents.length) return [];
+    const out = this.audioEvents;
+    this.audioEvents = [];
+    return out;
+  }
+
   step(action) {
+    // Decrement per-channel audio cooldowns
+    const simDt = this.dt;
+    for (let i = 0; i < 5; i++) {
+      if (this._ballFloorCd[i] > 0) this._ballFloorCd[i] = Math.max(0, this._ballFloorCd[i] - simDt);
+      if (this._ballHandCd[i] > 0) this._ballHandCd[i] = Math.max(0, this._ballHandCd[i] - simDt);
+    }
+    if (this._medHitAudioCd > 0) this._medHitAudioCd = Math.max(0, this._medHitAudioCd - simDt);
+    if (this._medBallBallCd > 0) this._medBallBallCd = Math.max(0, this._medBallBallCd - simDt);
+    if (this._medFloorCd > 0) this._medFloorCd = Math.max(0, this._medFloorCd - simDt);
+    for (const k of Object.keys(this._crashPartCd)) {
+      if (this._crashPartCd[k] > 0) this._crashPartCd[k] = Math.max(0, this._crashPartCd[k] - simDt);
+    }
+
+    // Snapshot pre-step vertical velocities for crisp velocity-scaled floor impact audio
+    const preBallVz = [0, 0, 0, 0, 0];
+    const preBallSpeed = [0, 0, 0, 0, 0];
+    for (let i = 0; i < 5; i++) {
+      const va = this._ballQvelAdr[i];
+      preBallVz[i] = this.data.qvel[va + 2];
+      preBallSpeed[i] = Math.hypot(this.data.qvel[va], this.data.qvel[va + 1], this.data.qvel[va + 2]);
+    }
+    const preMedVz = this._medQvelAdr >= 0 ? this.data.qvel[this._medQvelAdr + 2] : 0;
+
     // 1. 20 ms motor latency + low-pass filter
     const newCtrl = this._actionToCtrl(action);
     for (let i = 0; i < this._filteredCtrl.length; i++) {
@@ -737,12 +947,19 @@ export class G1WasmEnv {
       }
     }
 
-    // 3. Step 500 Hz physics (10 substeps) + accumulate contacts & medball impulse
+    // 3. Step 500 Hz physics (10 substeps) + accumulate contacts, medball impulse & real audio triggers
     const everL = [false, false, false, false, false];
     const everR = [false, false, false, false, false];
     const everF = [false, false, false, false, false];
     const dtSub = 0.002;
     const solidThresh = Math.max(3.0, 2.4 * this.medBallMass);
+
+    let medPeakForce = 0.0;
+    let medHitIsArm = false;
+    let medHitBall = false;
+    let medTouchedFloor = false;
+    const crashPeakByPart = { torso: 0, head: 0, arm: 0, leg: 0 };
+    const crashPosByPart = { torso: null, head: null, arm: null, leg: null };
 
     for (let sub = 0; sub < this.frameSkip; sub++) {
       this.mj.mj_step(this.model, this.data);
@@ -767,20 +984,181 @@ export class G1WasmEnv {
           else if (other === this._floorGid) everF[bi] = true;
         }
 
-        // Medicine ball contact force norm (N) -> physical impulse (N*s)
+        // Medicine ball contact force norm (N) -> physical impulse & immediate hit/bounce audio
         if (this._medActive && (g1 === this._medBallGid || g2 === this._medBallGid)) {
           const otherMed = g1 === this._medBallGid ? g2 : g1;
-          if (otherMed !== this._floorGid && !this._ballGeomToIdx.has(otherMed)) {
+          if (otherMed === this._floorGid) {
+            medTouchedFloor = true;
+          } else if (this._ballGeomToIdx.has(otherMed)) {
+            medHitBall = true;
+          } else {
             this.mj.mj_contactForce(this.model, this.data, ci, this._cforceBuf);
             const fv = this._cforceBuf.GetView();
             const fNorm = Math.hypot(fv[0], fv[1], fv[2]);
             if (fNorm > 0.0) {
               this._medThrowImpulse += fNorm * dtSub;
+              if (fNorm > medPeakForce) {
+                medPeakForce = fNorm;
+                medHitIsArm = this._armGeoms.has(otherMed);
+              }
+            }
+          }
+        }
+
+        // Non-foot robot body/limb crashing onto studio floor
+        if (g1 === this._floorGid || g2 === this._floorGid) {
+          const og = g1 === this._floorGid ? g2 : g1;
+          const part = this._geomCrashPart.get(og);
+          if (part !== undefined) {
+            this.mj.mj_contactForce(this.model, this.data, ci, this._cforceBuf);
+            const fv = this._cforceBuf.GetView();
+            const fNorm = Math.hypot(fv[0], fv[1], fv[2]);
+            if (fNorm > crashPeakByPart[part]) {
+              crashPeakByPart[part] = fNorm;
+              const bid = this.model.geom_bodyid[og];
+              crashPosByPart[part] = [
+                this.data.xpos[3 * bid],
+                this.data.xpos[3 * bid + 1],
+                this.data.xpos[3 * bid + 2],
+              ];
             }
           }
         }
       }
       contacts.delete();
+    }
+
+    // Emit immediate, zero-latency physical contact audio events
+    for (let i = 0; i < 5; i++) {
+      const qa = this._ballQposAdr[i];
+      const bx = this.data.qpos[qa], by = this.data.qpos[qa + 1], bz = this.data.qpos[qa + 2];
+
+      // Ball hitting / bouncing on floor
+      if (everF[i] && !this._prevBallFloor[i] && this._ballFloorCd[i] <= 0) {
+        const impactSpeed = Math.max(Math.abs(preBallVz[i]), preBallSpeed[i] * 0.45);
+        if (impactSpeed > 0.45) {
+          this.audioEvents.push({
+            type: 'drop',
+            intensity: clamp(impactSpeed / 4.2, 0.14, 1.0),
+            pos: [bx, by, bz],
+          });
+          this._ballFloorCd[i] = 0.095;
+        }
+      }
+      this._prevBallFloor[i] = everF[i];
+
+      // Ball landing in hand (immediate tactile catch slap on first physical contact!)
+      const hNow = everL[i] ? 0 : everR[i] ? 1 : -1;
+      if (hNow !== -1 && this._prevBallHand[i] === -1 && this._ballHandCd[i] <= 0 && preBallSpeed[i] > 1.1) {
+        this.audioEvents.push({
+          type: 'catch',
+          hand: hNow,
+          speed: preBallSpeed[i],
+          pos: [bx, by, bz],
+        });
+        this._ballHandCd[i] = 0.16;
+      } else if (hNow === -1 && this._prevBallHand[i] !== -1 && this.data.qvel[this._ballQvelAdr[i] + 2] > 2.2) {
+        this.audioEvents.push({
+          type: 'throw',
+          hand: this._prevBallHand[i],
+          pos: [bx, by, bz],
+        });
+      }
+      this._prevBallHand[i] = hNow;
+    }
+
+    // Medicine ball slamming robot torso/arms
+    if (medPeakForce > 45.0 && this._medHitAudioCd <= 0 && this._medQposAdr >= 0) {
+      const qa = this._medQposAdr;
+      this.audioEvents.push({
+        type: 'medhit',
+        intensity: clamp(medPeakForce / 520.0, 0.32, 1.0),
+        mass: this.medBallMass,
+        isArm: medHitIsArm,
+        pos: [this.data.qpos[qa], this.data.qpos[qa + 1], this.data.qpos[qa + 2]],
+      });
+      this._medHitAudioCd = 0.22;
+    }
+
+    // Medicine ball knocking a juggling ball mid-air
+    if (medHitBall && this._medBallBallCd <= 0 && this._medQposAdr >= 0) {
+      const qa = this._medQposAdr;
+      this.audioEvents.push({
+        type: 'medball_ball',
+        intensity: 0.85,
+        pos: [this.data.qpos[qa], this.data.qpos[qa + 1], this.data.qpos[qa + 2]],
+      });
+      this._medBallBallCd = 0.12;
+    }
+
+    // Medicine ball slamming/bouncing onto the studio floor
+    if (medTouchedFloor && !this._prevMedFloor && this._medFloorCd <= 0 && this._medQposAdr >= 0) {
+      const vImpact = Math.abs(preMedVz);
+      if (vImpact > 0.55) {
+        const qa = this._medQposAdr;
+        this.audioEvents.push({
+          type: 'medbounce',
+          intensity: clamp(vImpact / 4.2, 0.20, 1.0),
+          mass: this.medBallMass,
+          pos: [this.data.qpos[qa], this.data.qpos[qa + 1], this.data.qpos[qa + 2]],
+        });
+        this._medFloorCd = 0.14;
+      }
+    }
+    this._prevMedFloor = medTouchedFloor;
+
+    // Robot torso / head / limbs crashing onto the studio floor (rising-edge or sharp slam spike only!)
+    const anyBodyFloorContact =
+      crashPeakByPart.torso > 30 ||
+      crashPeakByPart.head > 25 ||
+      crashPeakByPart.arm > 30 ||
+      crashPeakByPart.leg > 40;
+    const crashThresholds = { torso: 55, head: 35, arm: 40, leg: 55 };
+    const crashCooldowns = { torso: 0.28, head: 0.26, arm: 0.20, leg: 0.24 };
+    if (!this._exploded) {
+      for (const part of ['torso', 'head', 'arm', 'leg']) {
+        const f = crashPeakByPart[part];
+        const prevF = this._prevCrashForce[part];
+        const isFreshImpact = prevF < 25.0 || f > prevF * 2.2 + 120.0;
+        if (f > crashThresholds[part] && isFreshImpact && this._crashPartCd[part] <= 0) {
+          const crashInten = clamp(f / 650.0, 0.32, 1.0);
+          this.audioEvents.push({
+            type: 'crash',
+            part,
+            intensity: crashInten,
+            pos: crashPosByPart[part],
+          });
+          // Immediate shower of sparks right out of the crashing joint/limb!
+          if (crashPosByPart[part]) {
+            this.audioEvents.push({
+              type: 'spark',
+              intensity: clamp(crashInten * 1.1, 0.55, 1.0),
+              count: 24 + Math.floor(Math.random() * 20),
+              pos: crashPosByPart[part],
+            });
+          }
+          this._crashPartCd[part] = crashCooldowns[part];
+        }
+        this._prevCrashForce[part] = f;
+      }
+
+      // Random chaotic short-circuit sparks spraying from damaged joints while fallen!
+      if (this.fell && this._sparkJointBodyIds.length > 0) {
+        this._nextSparkT -= this.dt;
+        if (this._nextSparkT <= 0) {
+          const bi = this._sparkJointBodyIds[Math.floor(Math.random() * this._sparkJointBodyIds.length)];
+          const sx = this.data.xpos[3 * bi];
+          const sy = this.data.xpos[3 * bi + 1];
+          const sz = Math.max(0.03, this.data.xpos[3 * bi + 2]);
+          this.audioEvents.push({
+            type: 'spark',
+            intensity: 0.52 + Math.random() * 0.48,
+            count: 18 + Math.floor(Math.random() * 26),
+            pos: [sx, sy, sz],
+          });
+          this._nextSparkT = 0.10 + Math.random() * 0.34;
+        }
+      }
     }
 
     // 4. Solid hit bookkeeping
@@ -819,19 +1197,102 @@ export class G1WasmEnv {
       const pz = this.data.qpos[2];
       const upZ = this.data.xmat[9 * this._torsoBid + 8];
       const pelvisUpZ = this.data.xmat[9 * this._pelvisBid + 8];
-      if (pz < 0.54 || upZ < 0.65 || pelvisUpZ < 0.65) {
+      if (pz < 0.46 || upZ < 0.42 || pelvisUpZ < 0.42) {
         this.fell = true;
       }
       this.postFailSteps += 1;
-      if (this.postFailSteps >= this.postFailLimit) {
-        this.done = true;
-      }
     } else {
       this._evaluateEvents(everL, everR, everF);
-      if (this.stepCount >= this.maxSteps && !this.failed) {
-        this.done = true;
-        this.termReason = 'max_time';
+    }
+
+    // 6. Delayed robot explosion (probability 0.1): 1.00 s (50 steps) after hitting the floor,
+    //    blow apart into constituent parts and play out for at least 1.80 s (90 steps) after!
+    const fallPz = this.data.qpos[2];
+    const fallVz = this.data.qvel[2];
+    const fallUpZ = this.data.xmat[9 * this._torsoBid + 8];
+    const fallPelUpZ = this.data.xmat[9 * this._pelvisBid + 8];
+    const isLosingBalance =
+      this.fell ||
+      fallPz < 0.71 ||
+      fallPelUpZ < 0.94 ||
+      fallUpZ < 0.92 ||
+      (fallPz < 0.73 && fallVz < -0.35);
+    const hitFloorNow =
+      (this.fell || fallPz < 0.56 || fallUpZ < 0.60 || fallPelUpZ < 0.60) &&
+      (anyBodyFloorContact || (this.fell && fallPz < 0.38));
+
+    if (this._floorHitStep < 0 && hitFloorNow) {
+      this._floorHitStep = this.stepCount;
+      if (this._willExplode) {
+        this._explodeAtStep = this._floorHitStep + 50; // exact 1.00 s after floor impact
+        this.postFailLimit = Math.max(this.postFailLimit, this.postFailSteps + 50 + 90);
       }
+    }
+
+    if (this._willExplode && !this._exploded && this._explodeAtStep >= 0) {
+      const stepsUntilBoom = this._explodeAtStep - this.stepCount;
+      if (stepsUntilBoom === 14 || stepsUntilBoom === 6) {
+        const tb = 3 * this._torsoBid;
+        this.audioEvents.push({
+          type: 'spark',
+          intensity: 1.0,
+          count: 34,
+          pos: [this.data.xpos[tb], this.data.xpos[tb + 1], Math.max(0.06, this.data.xpos[tb + 2])],
+        });
+      }
+      if (stepsUntilBoom <= 0) {
+        this._exploded = true;
+        if (!this.failed) {
+          this._markFailed('fell');
+        }
+        // Guarantee >= 1.80 s (90 steps) of dramatic debris playout AFTER the explosion!
+        this.postFailLimit = Math.max(this.postFailLimit, this.postFailSteps + 90);
+        const tb = 3 * this._torsoBid;
+        const origin = [
+          this.data.xpos[tb],
+          this.data.xpos[tb + 1],
+          Math.max(0.14, this.data.xpos[tb + 2]),
+        ];
+        this._applyBlastImpulseToBalls(origin);
+        this.audioEvents.push({ type: 'explode', pos: origin });
+      }
+    }
+
+    if (this.failed && this.postFailSteps >= this.postFailLimit) {
+      this.done = true;
+    }
+
+    // One-shot dying Clank-O fall yell the instant the robot starts losing balance!
+    if (isLosingBalance && !this._fallVoiceEmitted && !this._exploded) {
+      this._fallVoiceEmitted = true;
+      const hb = 3 * (this._headBid >= 0 ? this._headBid : this._torsoBid);
+      this.audioEvents.push({
+        type: 'voice_fall',
+        pos: [this.data.xpos[hb], this.data.xpos[hb + 1], this.data.xpos[hb + 2]],
+      });
+    }
+  }
+
+  _applyBlastImpulseToBalls(origin) {
+    const qpos = this.data.qpos;
+    const qvel = this.data.qvel;
+    const blastOne = (qa, va, scale) => {
+      const dx = qpos[qa] - origin[0];
+      const dy = qpos[qa + 1] - origin[1];
+      const dz = qpos[qa + 2] - origin[2];
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > 1.8) return;
+      const inv = 1.0 / (dist + 0.18);
+      const kick = scale / (0.45 + dist);
+      qvel[va] += dx * inv * kick;
+      qvel[va + 1] += dy * inv * kick;
+      qvel[va + 2] += Math.max(0.5, (dz * inv + 0.55) * kick * 0.70);
+    };
+    for (let i = 0; i < this.numBalls; i++) {
+      blastOne(this._ballQposAdr[i], this._ballQvelAdr[i], 1.45);
+    }
+    if (this._medActive && this._medQposAdr >= 0) {
+      blastOne(this._medQposAdr, this._medQvelAdr, 0.90);
     }
   }
 
@@ -851,15 +1312,14 @@ export class G1WasmEnv {
     const px = qpos[0], py = qpos[1], pz = qpos[2];
     const upZ = this.data.xmat[9 * this._torsoBid + 8];
     const pelvisUpZ = this.data.xmat[9 * this._pelvisBid + 8];
-    const xyDrift = Math.hypot(px, py);
 
     if (this._timeSinceLastEvent >= 1.15) {
       this._markFailed('stalled');
       return;
     }
 
-    const maxDrift = this.medBallMass > 0.0 ? 4.5 : 0.9;
-    if (pz < 0.54 || upZ < 0.65 || pelvisUpZ < 0.65 || xyDrift > maxDrift) {
+    // Only mark as FELL on a genuine physical collapse (no artificial arena xy-drift cutoff!)
+    if (pz < 0.46 || upZ < 0.42 || pelvisUpZ < 0.42) {
       this._markFailed('fell');
       return;
     }
@@ -928,6 +1388,16 @@ export class G1WasmEnv {
             this.catches += 1;
             this.cascadeCatches += 1;
             this._timeSinceLastEvent = 0.0;
+            // Call out binary power-of-two catch milestones from 64 up to 512 (1000000000 - I wer' narrisch!)
+            if (this.cascadeCatches === this._nextBinaryMilestone && this._nextBinaryMilestone <= 512) {
+              const hb = 3 * (this._headBid >= 0 ? this._headBid : this._torsoBid);
+              this.audioEvents.push({
+                type: 'voice_milestone',
+                catches: this.cascadeCatches,
+                pos: [this.data.xpos[hb], this.data.xpos[hb + 1], this.data.xpos[hb + 2]],
+              });
+              this._nextBinaryMilestone *= 2;
+            }
           }
         }
       } else {

@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Clank-O · Everything The Robot Can Say</title>
+  <style>
+    :root {
+      --bg: #0b1220;
+      --panel: rgba(15, 23, 42, 0.86);
+      --border: rgba(148, 163, 184, 0.18);
+      --cyan: #22d3ee;
+      --purple: #a855f7;
+      --amber: #f59e0b;
+      --rose: #fb7185;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+      background: radial-gradient(circle at 18% 8%, #172554 0%, #0b1220 55%, #070b14 100%);
+      color: var(--text);
+      padding: 36px 24px 68px;
+    }
+    .wrap {
+      max-width: 900px;
+      margin: 0 auto;
+    }
+    .top-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 24px;
+    }
+    .title {
+      font-size: 24px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+    }
+    .subtitle {
+      color: var(--muted);
+      font-size: 14px;
+      margin-top: 6px;
+    }
+    .nav-group {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .nav-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--cyan);
+      text-decoration: none;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 8px 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(34, 211, 238, 0.35);
+      background: rgba(34, 211, 238, 0.08);
+      cursor: pointer;
+      transition: background 0.15s, transform 0.1s;
+    }
+    .nav-btn:hover { background: rgba(34, 211, 238, 0.18); }
+    .nav-btn.primary {
+      color: #fff;
+      border-color: rgba(168, 85, 247, 0.6);
+      background: linear-gradient(135deg, rgba(168, 85, 247, 0.35), rgba(34, 211, 238, 0.25));
+    }
+    .nav-btn.primary:hover { filter: brightness(1.16); }
+    .nav-btn.subtle {
+      color: var(--muted);
+      border-color: rgba(148, 163, 184, 0.24);
+      background: rgba(15, 23, 42, 0.6);
+    }
+    .nav-btn.subtle:hover { color: #fff; border-color: rgba(34, 211, 238, 0.45); }
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      margin: 28px 0 14px;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .section-title {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--cyan);
+    }
+    .section-note {
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .cards {
+      display: grid;
+      gap: 14px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px 20px;
+      backdrop-filter: blur(12px);
+      transition: border-color 0.18s, box-shadow 0.18s;
+    }
+    .card.epic {
+      border-color: rgba(245, 158, 11, 0.42);
+      background: linear-gradient(135deg, rgba(15, 23, 42, 0.92), rgba(55, 25, 42, 0.72));
+    }
+    .card.playing {
+      border-color: rgba(34, 211, 238, 0.85);
+      box-shadow: 0 0 28px rgba(34, 211, 238, 0.18);
+    }
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .left-meta {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .badge {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12.5px;
+      font-weight: 700;
+      padding: 5px 10px;
+      border-radius: 8px;
+      background: rgba(34, 211, 238, 0.12);
+      border: 1px solid rgba(34, 211, 238, 0.35);
+      color: var(--cyan);
+    }
+    .badge.fall {
+      background: rgba(251, 113, 133, 0.12);
+      border-color: rgba(251, 113, 133, 0.38);
+      color: var(--rose);
+    }
+    .badge.record {
+      background: rgba(168, 85, 247, 0.16);
+      border-color: rgba(168, 85, 247, 0.45);
+      color: #d8b4fe;
+    }
+    .badge.epic {
+      background: rgba(245, 158, 11, 0.16);
+      border-color: rgba(245, 158, 11, 0.55);
+      color: #fbbf24;
+    }
+    .bin-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 15px;
+      font-weight: 800;
+      letter-spacing: 0.05em;
+      color: #e2e8f0;
+    }
+    .vibe {
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .play-btn {
+      cursor: pointer;
+      border: 1px solid rgba(168, 85, 247, 0.55);
+      background: linear-gradient(135deg, rgba(168, 85, 247, 0.28), rgba(34, 211, 238, 0.20));
+      color: #fff;
+      font-weight: 600;
+      font-size: 13px;
+      padding: 8px 16px;
+      border-radius: 10px;
+      transition: transform 0.1s, filter 0.15s;
+    }
+    .play-btn:hover { filter: brightness(1.18); }
+    .play-btn:active { transform: scale(0.97); }
+    .quote {
+      font-size: 13.5px;
+      line-height: 1.48;
+      color: #cbd5e1;
+      margin: 0 0 11px;
+      padding-left: 12px;
+      border-left: 2px solid rgba(168, 85, 247, 0.45);
+      font-style: italic;
+    }
+    audio {
+      width: 100%;
+      height: 36px;
+      filter: invert(0.92) hue-rotate(180deg);
+      opacity: 0.9;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top-bar">
+      <div>
+        <div class="title">CLANK-O · ROBOT VOICE SOUNDBOARD</div>
+        <div class="subtitle">Every voice line the Unitree G1 juggler can say in-game.</div>
+      </div>
+      <div class="nav-group">
+        <button id="btn-play-all" class="nav-btn primary" type="button">▶ Play Escalation (64 → 512)</button>
+        <a class="nav-btn" href="./index.html">← Juggling Studio</a>
+        <a class="nav-btn subtle" href="https://github.com/schani/robot-juggler" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a class="nav-btn subtle" href="https://x.com/markprobst" target="_blank" rel="noopener noreferrer">@markprobst</a>
+      </div>
+    </div>
+
+    <div class="section-head">
+      <div class="section-title">Binary Catch Milestones (Powers of 2)</div>
+      <div class="section-note">Rapid-fire binary callouts: dead-flat at 64 up to Austrian Edi Finger at 512</div>
+    </div>
+    <div id="milestone-cards" class="cards"></div>
+
+    <div class="section-head">
+      <div class="section-title">New Record Broken (&gt; 64 Catches)</div>
+      <div class="section-note">Random celebration when surpassing your saved personal record above 64</div>
+    </div>
+    <div id="record-cards" class="cards"></div>
+
+    <div class="section-head">
+      <div class="section-title">Special Fall Yell · Near Record (&ge; 64 Catches)</div>
+      <div class="section-note">Replaces regular fall yell when falling or dropping close to a saved record &ge; 64</div>
+    </div>
+    <div id="soclose-cards" class="cards"></div>
+
+    <div class="section-head">
+      <div class="section-title">Dying Falling Yells</div>
+      <div class="section-note">Randomly chosen when the robot collapses to the floor</div>
+    </div>
+    <div id="fall-cards" class="cards"></div>
+  </div>
+
+  <script>
+    async function boot() {
+      const resp = await fetch('./assets/voice/manifest.json?v=clanko6', { cache: 'no-store' });
+      const data = await resp.json();
+
+      const allItems = [];
+      const milestoneItems = [];
+      let chainQueue = [];
+
+      const stopAll = (exceptAudio = null) => {
+        for (const item of allItems) {
+          if (item.audio !== exceptAudio) {
+            item.audio.pause();
+            item.audio.currentTime = 0;
+            item.card.classList.remove('playing');
+            item.btn.textContent = '▶ Play';
+          }
+        }
+      };
+
+      const makeCard = ({ badgeText, badgeClass, titleText, vibeText, quoteText, file, isEpic = false }) => {
+        const card = document.createElement('div');
+        card.className = isEpic ? 'card epic' : 'card';
+        card.innerHTML = `
+          <div class="card-head">
+            <div class="left-meta">
+              <span class="badge ${badgeClass}">${badgeText}</span>
+              <div>
+                <div class="bin-code">${titleText}</div>
+                <div class="vibe">${vibeText}</div>
+              </div>
+            </div>
+            <button class="play-btn" type="button">▶ Play</button>
+          </div>
+          <p class="quote">“${quoteText}”</p>
+          <audio controls preload="auto" src="${file}"></audio>
+        `;
+        const audio = card.querySelector('audio');
+        const btn = card.querySelector('.play-btn');
+        const entry = { audio, card, btn };
+        allItems.push(entry);
+
+        btn.addEventListener('click', () => {
+          chainQueue = [];
+          if (!audio.paused) {
+            audio.pause();
+            audio.currentTime = 0;
+            card.classList.remove('playing');
+            btn.textContent = '▶ Play';
+          } else {
+            stopAll(audio);
+            audio.currentTime = 0;
+            audio.play();
+          }
+        });
+
+        audio.addEventListener('play', () => {
+          stopAll(audio);
+          card.classList.add('playing');
+          btn.textContent = '■ Stop';
+        });
+        audio.addEventListener('pause', () => {
+          card.classList.remove('playing');
+          btn.textContent = '▶ Play';
+        });
+        audio.addEventListener('ended', () => {
+          card.classList.remove('playing');
+          btn.textContent = '▶ Play';
+          if (chainQueue.length > 0) {
+            const next = chainQueue.shift();
+            next.audio.currentTime = 0;
+            next.audio.play();
+          }
+        });
+
+        return { card, entry };
+      };
+
+      const mWrap = document.getElementById('milestone-cards');
+      for (const m of data.milestoneDetails || []) {
+        const isEpic = m.catches === 512;
+        const { card, entry } = makeCard({
+          badgeText: `${m.catches} CATCHES`,
+          badgeClass: isEpic ? 'epic' : '',
+          titleText: isEpic ? `${m.binary} · I wer' narrisch!` : m.binary,
+          vibeText: m.vibe,
+          quoteText: m.text,
+          file: m.file,
+          isEpic,
+        });
+        mWrap.appendChild(card);
+        milestoneItems.push(entry);
+      }
+
+      const rWrap = document.getElementById('record-cards');
+      for (const r of data.recordDetails || []) {
+        const { card } = makeCard({
+          badgeText: 'NEW RECORD',
+          badgeClass: 'record',
+          titleText: r.label,
+          vibeText: r.vibe,
+          quoteText: r.text,
+          file: r.file,
+        });
+        rWrap.appendChild(card);
+      }
+
+      if (data.soCloseDetail) {
+        const s = data.soCloseDetail;
+        const { card } = makeCard({
+          badgeText: 'SPECIAL FALL',
+          badgeClass: 'fall',
+          titleText: s.label,
+          vibeText: s.vibe,
+          quoteText: s.text,
+          file: s.file,
+        });
+        document.getElementById('soclose-cards').appendChild(card);
+      }
+
+      const fWrap = document.getElementById('fall-cards');
+      for (const f of data.fallDetails || []) {
+        const { card } = makeCard({
+          badgeText: 'ROBOT FELL',
+          badgeClass: 'fall',
+          titleText: f.label,
+          vibeText: f.vibe,
+          quoteText: f.text,
+          file: f.file,
+        });
+        fWrap.appendChild(card);
+      }
+
+      document.getElementById('btn-play-all').addEventListener('click', () => {
+        if (!milestoneItems.length) return;
+        stopAll();
+        chainQueue = milestoneItems.slice(1);
+        milestoneItems[0].audio.currentTime = 0;
+        milestoneItems[0].audio.play();
+      });
+    }
+    boot();
+  </script>
+</body>
+</html>

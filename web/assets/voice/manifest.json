@@ -1,0 +1,138 @@
+{
+  "voice": "Clank-O",
+  "milestones": {
+    "64": "./assets/voice/bin_64.mp3?v=6",
+    "128": "./assets/voice/bin_128.mp3?v=5",
+    "256": "./assets/voice/bin_256.mp3?v=5",
+    "512": "./assets/voice/bin_512.mp3?v=5"
+  },
+  "records": [
+    "./assets/voice/rec_yes.mp3?v=5",
+    "./assets/voice/rec_boom.mp3?v=5",
+    "./assets/voice/rec_there.mp3?v=5",
+    "./assets/voice/rec_yeah.mp3?v=5"
+  ],
+  "soClose": "./assets/voice/so_close.mp3?v=5",
+  "falls": [
+    "./assets/voice/fall_0.mp3?v=5",
+    "./assets/voice/fall_2.mp3?v=5",
+    "./assets/voice/fall_ooo.mp3?v=5",
+    "./assets/voice/fall_nooo.mp3?v=5",
+    "./assets/voice/fall_blyat.mp3?v=5",
+    "./assets/voice/fall_schass.mp3?v=5",
+    "./assets/voice/fall_oida.mp3?v=5"
+  ],
+  "milestoneDetails": [
+    {
+      "catches": 64,
+      "binary": "1000000",
+      "vibe": "Level 1 · Completely Flat / Deadpan",
+      "text": "1000000",
+      "file": "./assets/voice/bin_64.mp3?v=6"
+    },
+    {
+      "catches": 128,
+      "binary": "10000000",
+      "vibe": "Level 2 · Enthusiastic & Upbeat",
+      "text": "10000000!",
+      "file": "./assets/voice/bin_128.mp3?v=5"
+    },
+    {
+      "catches": 256,
+      "binary": "100000000",
+      "vibe": "Level 3 · Fired Up & Triumphant",
+      "text": "100000000!",
+      "file": "./assets/voice/bin_256.mp3?v=5"
+    },
+    {
+      "catches": 512,
+      "binary": "1000000000",
+      "vibe": "Level 4 · MAX HYPE · Screaming Austrian Edi Finger!",
+      "text": "1000000000 — I WER' NARRISCH!!",
+      "file": "./assets/voice/bin_512.mp3?v=5"
+    }
+  ],
+  "recordDetails": [
+    {
+      "label": "Record Break #1",
+      "vibe": "Triumphant fist-pump (> 64 catches)",
+      "text": "Yes!!",
+      "file": "./assets/voice/rec_yes.mp3?v=5"
+    },
+    {
+      "label": "Record Break #2",
+      "vibe": "Cocky celebration (> 64 catches)",
+      "text": "Boom!!",
+      "file": "./assets/voice/rec_boom.mp3?v=5"
+    },
+    {
+      "label": "Record Break #3",
+      "vibe": "Crisp triumphant callout (> 64 catches)",
+      "text": "There!!",
+      "file": "./assets/voice/rec_there.mp3?v=5"
+    },
+    {
+      "label": "Record Break #4",
+      "vibe": "Hyped record-breaker (> 64 catches)",
+      "text": "Oh yeah!!",
+      "file": "./assets/voice/rec_yeah.mp3?v=5"
+    }
+  ],
+  "soCloseDetail": {
+    "label": "Special Fall Yell · Near Record",
+    "vibe": "Replaces regular fall yell when falling/dropping close to a record (>= 64 catches)",
+    "text": "So close...",
+    "file": "./assets/voice/so_close.mp3?v=5"
+  },
+  "fallDetails": [
+    {
+      "id": 1,
+      "label": "Fall Yell #1",
+      "vibe": "Long trailing-off fall scream",
+      "text": "Aaaaaaaaaahhhhhhhh...",
+      "file": "./assets/voice/fall_0.mp3?v=5"
+    },
+    {
+      "id": 2,
+      "label": "Fall Yell #2",
+      "vibe": "Short comical descending groan-yell",
+      "text": "Aaaaaahhhhhh...",
+      "file": "./assets/voice/fall_2.mp3?v=5"
+    },
+    {
+      "id": 3,
+      "label": "Fall Yell #3",
+      "vibe": "Dying power-drain groan",
+      "text": "Ooooooohhh...",
+      "file": "./assets/voice/fall_ooo.mp3?v=5"
+    },
+    {
+      "id": 4,
+      "label": "Fall Yell #4",
+      "vibe": "Dying slow-motion death scream",
+      "text": "Nooooooooo...",
+      "file": "./assets/voice/fall_nooo.mp3?v=5"
+    },
+    {
+      "id": 5,
+      "label": "Fall Yell #5",
+      "vibe": "Dying Russian exasperation",
+      "text": "Блять...",
+      "file": "./assets/voice/fall_blyat.mp3?v=5"
+    },
+    {
+      "id": 6,
+      "label": "Fall Yell #6",
+      "vibe": "Dying Austrian Viennese frustration",
+      "text": "So a Schas...",
+      "file": "./assets/voice/fall_schass.mp3?v=5"
+    },
+    {
+      "id": 7,
+      "label": "Fall Yell #7",
+      "vibe": "Dying Austrian Viennese exclamation",
+      "text": "Oida...",
+      "file": "./assets/voice/fall_oida.mp3?v=5"
+    }
+  ]
+}

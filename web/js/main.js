@@ -1,15 +1,35 @@
 /**
  * 100% Client-Side Unitree G1 5-Ball Stereo Juggling Controller.
  * Zero backend: runs official MuJoCo 4.0.1 WASM (`500 Hz` physics), authentic
- * zero-readback `256x256` Left/Right onboard pinhole stereo cameras, and lossless
- * FP32 `RoleStudentAC` neural inference completely inside the browser at 50 Hz + 120 FPS.
+ * zero-readback `256x256` Left/Right onboard pinhole stereo cameras, lossless
+ * FP32 `RoleStudentAC` neural inference, and Web Audio foley & servo sound synthesis
+ * completely inside the browser at 50 Hz + 120 FPS.
  */
 
 import loadMujoco from '../vendor/mujoco/mujoco.js';
-import { G1WasmEnv } from './sim_env.js?v=clean1';
-import { RoleStudentPolicy } from './policy.js?v=clean1';
-import { PinholeStereoCamera } from './stereo_camera.js?v=clean1';
-import { JugglingStudioRenderer } from './stereo_renderer.js?v=clean1';
+import { G1WasmEnv } from './sim_env.js?v=mob10';
+import { RoleStudentPolicy } from './policy.js?v=mob10';
+import { PinholeStereoCamera } from './stereo_camera.js?v=mob10';
+import { JugglingStudioRenderer } from './stereo_renderer.js?v=mob10';
+import { JugglingSoundEngine } from './sound_engine.js?v=mob10';
+
+const BEST_STORAGE_KEY = 'g1_juggler_best_catches_v1';
+
+function loadBestCatches() {
+  try {
+    const raw = window.localStorage.getItem(BEST_STORAGE_KEY);
+    const val = parseInt(raw, 10);
+    return Number.isFinite(val) && val > 0 ? val : 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
+function saveBestCatches(val) {
+  try {
+    window.localStorage.setItem(BEST_STORAGE_KEY, String(val));
+  } catch (_) {}
+}
 
 const dom = {
   viewport: document.getElementById('viewport'),
@@ -32,6 +52,12 @@ const dom = {
   massReadout: document.getElementById('mass-readout'),
   chkAutoMed: document.getElementById('chk-automed'),
   btnHurlCam: document.getElementById('btn-hurl-cam'),
+  controlDock: document.getElementById('control-dock'),
+  btnCloseDock: document.getElementById('btn-close-dock'),
+  btnMobileHurl: document.getElementById('btn-mobile-hurl'),
+  btnMobileEyes: document.getElementById('btn-mobile-eyes'),
+  btnMobileControls: document.getElementById('btn-mobile-controls'),
+  stereoPip: document.getElementById('stereo-pip'),
   stereoCanvas: document.getElementById('stereo-canvas'),
   pipMeta: document.querySelector('.pip-meta'),
 };
@@ -40,6 +66,7 @@ let env = null;
 let policy = null;
 let stereoCam = null;
 let studio = null;
+let sound = null;
 let stereoCtx = null;
 let pipImageData = null;
 
@@ -52,7 +79,10 @@ let currXquat = null;
 // Runtime state
 let paused = false;
 let speed = 1.0;
-let bestCatches = 0;
+let bestCatches = loadBestCatches();
+let episodeTargetRecord = bestCatches;
+let recordBrokenSpoken = false;
+let soCloseSpoken = false;
 let doneWaitUntilMs = 0;
 let sliderDragging = false;
 let lastStereoLockText = '5/5 lock · 0.8cm';
@@ -79,6 +109,20 @@ function snapPosesFromEnv() {
   prevXquat.set(currXquat);
   studio.resetPelvisAnchor(currXpos);
   studio.clearTrails();
+  studio.clearSparks();
+  studio.clearExplosion();
+}
+
+function drawStereoStaticSnow() {
+  const data = pipImageData.data;
+  for (let i = 0; i < data.length; i += 4) {
+    const v = 18 + ((Math.random() * 72) | 0);
+    data[i] = v;
+    data[i + 1] = v + 6;
+    data[i + 2] = v + 14;
+    data[i + 3] = 255;
+  }
+  stereoCtx.putImageData(pipImageData, 0, 0);
 }
 
 function advancePosesFromEnv() {
@@ -138,6 +182,10 @@ function resetEpisode(medMass = env.medBallMass, autoMed = env.autoMed) {
   // Always start from a fresh random seed
   env.reset(null, medMass, autoMed);
   policy.resetHidden();
+  if (sound) sound.onReset();
+  episodeTargetRecord = bestCatches;
+  recordBrokenSpoken = false;
+  soCloseSpoken = false;
   paused = false;
   accumulator = 0.0;
   doneWaitUntilMs = 0;
@@ -148,36 +196,145 @@ function resetEpisode(medMass = env.medBallMass, autoMed = env.autoMed) {
   updateHud();
 }
 
+let zeroAction = null;
+
 function stepSimOnce() {
   const t0 = performance.now();
 
-  // 1. Render authentic 256x256 Left/Right onboard pinhole stereo eyes (zero GPU readback)
-  const { leftRGBA, rightRGBA } = stereoCam.render(env.data.xpos, env.data.xquat, false);
-  if (env.stepCount % 2 === 0) {
-    stereoCam.blitToPip(stereoCtx, pipImageData, false);
-  }
+  let action;
+  if (env._exploded) {
+    // Head & stereo cameras have detonated: show static snow on onboard eyes & coast balls
+    if (env.stepCount % 2 === 0) {
+      drawStereoStaticSnow();
+    }
+    lastStereoLockText = 'NO SIGNAL';
+    if (!zeroAction || zeroAction.length !== env.actionDim) {
+      zeroAction = new Float32Array(env.actionDim);
+    }
+    action = zeroAction;
+  } else {
+    // 1. Render authentic 256x256 Left/Right onboard pinhole stereo eyes (zero GPU readback)
+    const { leftRGBA, rightRGBA } = stereoCam.render(env.data.xpos, env.data.xquat, false);
+    if (env.stepCount % 2 === 0) {
+      stereoCam.blitToPip(stereoCtx, pipImageData, false);
+    }
 
-  // 2. Read strictly onboard noisy proprioception (joints + IMU + touch + prevAction)
-  const proprio = env.getProprio();
+    // 2. Read strictly onboard noisy proprioception (joints + IMU + touch + prevAction)
+    const proprio = env.getProprio();
 
-  // 3. Strictly onboard RoleStudentAC inference (top-to-bottom RGBA -> flipY = false)
-  const action = policy.step(leftRGBA, rightRGBA, proprio, false);
+    // 3. Strictly onboard RoleStudentAC inference (top-to-bottom RGBA -> flipY = false)
+    action = policy.step(leftRGBA, rightRGBA, proprio, false);
 
-  if (env.stepCount % 5 === 0) {
-    lastStereoLockText = computeStereoDiagText();
+    if (env.stepCount % 5 === 0) {
+      lastStereoLockText = computeStereoDiagText();
+    }
   }
 
   // 4. Advance 500 Hz MuJoCo WASM physics (10 substeps = 20 ms)
   env.step(action);
   advancePosesFromEnv();
 
-  // 5. Update motion trails
+  // 5. Dispatch real physical audio + 3D joint spark bursts & explosion VFX synced 1:1 with MuJoCo events
+  const evs = env.consumeAudioEvents();
+  const hasExplode = env._exploded || evs.some((e) => e.type === 'explode');
+  if (hasExplode) {
+    // Once exploded, immediately kill all speech and block any voice events for the rest of the episode
+    if (sound) sound.stopSpeechImmediate();
+    for (const ev of evs) {
+      if (ev.type.startsWith('voice_')) ev.type = 'noop';
+    }
+  }
+  const hasMilestone = evs.some((e) => e.type === 'voice_milestone');
+
+  // If the robot was mid number/record call-out and drops, immediately cut it off into the fall yell!
+  if (
+    env.failed &&
+    !env._exploded &&
+    !env._fallVoiceEmitted &&
+    sound &&
+    sound.isCalloutSpeechPlaying()
+  ) {
+    env._fallVoiceEmitted = true;
+    for (const ev of evs) {
+      if (ev.type === 'voice_milestone' || ev.type === 'voice_record') ev.type = 'noop';
+    }
+    evs.push({ type: 'voice_fall', pos: env.getJointMotionMetrics().headPos });
+  }
+
+  const hasFallVoice = evs.some((e) => e.type === 'voice_fall');
+  if (hasFallVoice) {
+    // Fall yell always overrides any simultaneous number/record call-out on the same tick
+    for (const ev of evs) {
+      if (ev.type === 'voice_milestone' || ev.type === 'voice_record') ev.type = 'noop';
+    }
+  }
+
+  // Celebrate when breaking the saved personal record above 64 catches ("Yes!", "Boom!", "There!", "Oh yeah!")
+  if (
+    !env.failed &&
+    !hasFallVoice &&
+    !recordBrokenSpoken &&
+    !hasMilestone &&
+    env.cascadeCatches > 64 &&
+    env.cascadeCatches > episodeTargetRecord
+  ) {
+    recordBrokenSpoken = true;
+    evs.push({ type: 'voice_record', pos: env.getJointMotionMetrics().headPos });
+  }
+
+  // Special "So close..." fall yell when close to a saved record (>= 64 catches) without beating it
+  const rec = episodeTargetRecord;
+  const c = env.cascadeCatches;
+  const closeMargin = Math.max(8, Math.round(rec * 0.15));
+  const isCloseToRecord = rec >= 64 && c <= rec && rec - c <= closeMargin;
+
+  if (isCloseToRecord) {
+    for (const ev of evs) {
+      if (ev.type === 'voice_fall') {
+        if (!soCloseSpoken) {
+          ev.type = 'voice_so_close';
+          soCloseSpoken = true;
+        } else {
+          ev.type = 'noop';
+        }
+      }
+    }
+  }
+
+  if (evs.length) {
+    for (const ev of evs) {
+      if (ev.type === 'spark' && ev.pos) {
+        studio.emitSparkBurst(ev.pos, ev.count, ev.intensity);
+      } else if (ev.type === 'explode' && ev.pos) {
+        studio.triggerExplosion(ev.pos);
+        drawStereoStaticSnow();
+        lastStereoLockText = 'NO SIGNAL';
+      }
+    }
+    if (sound) {
+      sound.processEvents(evs, speed, studio.camera);
+    }
+  }
+
+  // Always let a fall yell play completely to the end — keep simulation live and delay auto-reset!
+  if (env.failed && sound && sound.isFallSpeechPlaying()) {
+    const remRealSec = sound.getFallSpeechRemainingSec();
+    const neededSteps = Math.max(2, Math.ceil(((remRealSec + 0.14) * speed) / env.dt));
+    env.postFailLimit = Math.max(env.postFailLimit, env.postFailSteps + neededSteps);
+    if (env.done && env.postFailSteps < env.postFailLimit) {
+      env.done = false;
+    }
+  }
+
+  // 6. Update motion trails
   studio.updateTrailsFromXpos(currXpos);
 
   if (env.done) {
     doneWaitUntilMs = performance.now() + 150;
-    stereoCam.render(env.data.xpos, env.data.xquat, false);
-    stereoCam.blitToPip(stereoCtx, pipImageData, false);
+    if (!env._exploded) {
+      stereoCam.render(env.data.xpos, env.data.xquat, false);
+      stereoCam.blitToPip(stereoCtx, pipImageData, false);
+    }
   }
 
   const dtMs = performance.now() - t0;
@@ -187,7 +344,10 @@ function stepSimOnce() {
 
 function updateHud() {
   const catches = env.cascadeCatches;
-  if (catches > bestCatches) bestCatches = catches;
+  if (catches > bestCatches) {
+    bestCatches = catches;
+    saveBestCatches(bestCatches);
+  }
 
   dom.statCatches.textContent = String(catches);
   dom.statBest.textContent = `BEST ${bestCatches}`;
@@ -217,13 +377,25 @@ function updateHud() {
     b.textContent = `SOLID ${env.medBallMass.toFixed(1)} kg HIT · ${env.lastHitDir} · ${env.lastHitImp.toFixed(2)} N·s`;
   } else if (env.failed && !env.done) {
     b.className = 'event-banner done';
-    const why = env.fell ? 'FELL' : env.termReason.toUpperCase();
+    const label = env._exploded
+      ? 'ROBOT EXPLODED'
+      : env.fell
+        ? 'ROBOT FELL'
+        : env.termReason === 'stalled'
+          ? 'STALLED'
+          : 'BALL DROPPED';
     const rem = Math.max(0, (env.postFailLimit - env.postFailSteps) * env.dt).toFixed(1);
-    b.textContent = `DROPPED (${why}) · ${catches} CATCHES · ${env.medHits} HITS · RESTART IN ${rem}s`;
+    b.textContent = `${label} · ${catches} CATCHES · ${env.medHits} HITS · RESTART IN ${rem}s`;
   } else if (env.done) {
     b.className = 'event-banner done';
-    const why = env.fell ? 'FELL' : env.termReason.toUpperCase();
-    b.textContent = `EPISODE ENDED (${why}) · ${catches} CATCHES · ${env.medHits} HITS · RESTARTING…`;
+    const label = env._exploded
+      ? 'ROBOT EXPLODED'
+      : env.fell
+        ? 'ROBOT FELL'
+        : env.termReason === 'stalled'
+          ? 'STALLED'
+          : 'BALL DROPPED';
+    b.textContent = `${label} · ${catches} CATCHES · ${env.medHits} HITS · RESTARTING…`;
   } else {
     b.className = 'event-banner hidden';
   }
@@ -236,7 +408,7 @@ function animate(now) {
 
   if (!paused) {
     if (env.done) {
-      if (now >= doneWaitUntilMs) {
+      if (now >= doneWaitUntilMs && !(sound && sound.isFallSpeechPlaying())) {
         resetEpisode();
       }
     } else {
@@ -254,8 +426,13 @@ function animate(now) {
     }
   }
 
+  // Smoothly modulate continuous sci-fi joint servos with live 3D stereo pan & distance rolloff
+  if (sound) {
+    sound.updateServos(env.getJointMotionMetrics(), speed, paused, !env.done && !env.fell && !env._exploded, studio.camera);
+  }
+
   const alpha = paused || env.done ? 1.0 : Math.min(1.0, Math.max(0.0, accumulator / env.dt));
-  studio.renderStudio(prevXpos, currXpos, prevXquat, currXquat, alpha);
+  studio.renderStudio(prevXpos, currXpos, prevXquat, currXquat, alpha, paused ? 0.0 : speed);
 
   fpsFrames += 1;
   if (now - fpsLastMs >= 500) {
@@ -275,15 +452,83 @@ function animate(now) {
   updateHud();
 }
 
+function flushImmediateAudio() {
+  if (sound) {
+    sound.processEvents(env.consumeAudioEvents(), speed, studio.camera);
+  }
+}
+
 function hurlFromCamera() {
   if (!env || env.done) return;
-  const cam = studio.camera.position;
-  env.manualThrow('RANDOM', [cam.x, cam.y, cam.z]);
+  const cam = studio.camera;
+  cam.updateMatrixWorld();
+  const m = cam.matrixWorld.elements;
+  // Camera forward vector (-Z axis in Three.js camera space)
+  const dir = [-m[8], -m[9], -m[10]];
+  env.manualThrow('RANDOM', [cam.position.x, cam.position.y, cam.position.z], dir);
   advancePosesFromEnv();
+  flushImmediateAudio();
   updateHud();
 }
 
 function bindUI() {
+  // Unlock Web Audio on the earliest gesture (click, key, touch, or scroll; touchend/click for iOS Safari)
+  const unlockOnce = () => {
+    if (sound && !sound.unlocked) {
+      sound.tryAutoUnlock();
+    }
+  };
+  window.addEventListener('pointerdown', unlockOnce, { passive: true });
+  window.addEventListener('keydown', unlockOnce, { passive: true });
+  window.addEventListener('touchstart', unlockOnce, { passive: true });
+  window.addEventListener('touchend', unlockOnce, { passive: true });
+  window.addEventListener('click', unlockOnce, { passive: true });
+  window.addEventListener('wheel', unlockOnce, { passive: true });
+  window.addEventListener('focus', unlockOnce, { passive: true });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) unlockOnce();
+  });
+
+  // Mobile slide-up control drawer & compact Eyes toggle
+  const setMobileDockOpen = (open) => {
+    if (!dom.controlDock) return;
+    dom.controlDock.classList.toggle('mobile-open', open);
+    if (dom.btnMobileControls) {
+      dom.btnMobileControls.classList.toggle('active', open);
+      dom.btnMobileControls.setAttribute('aria-expanded', String(open));
+      dom.btnMobileControls.textContent = open ? 'Close' : 'Controls';
+    }
+  };
+
+  if (dom.btnMobileControls) {
+    dom.btnMobileControls.addEventListener('click', () => {
+      const next = !dom.controlDock.classList.contains('mobile-open');
+      setMobileDockOpen(next);
+    });
+  }
+  if (dom.btnCloseDock) {
+    dom.btnCloseDock.addEventListener('click', () => setMobileDockOpen(false));
+  }
+  if (dom.btnMobileHurl) {
+    dom.btnMobileHurl.addEventListener('click', () => {
+      unlockOnce();
+      hurlFromCamera();
+    });
+  }
+  if (dom.btnMobileEyes && dom.stereoPip) {
+    dom.btnMobileEyes.addEventListener('click', () => {
+      const hidden = dom.stereoPip.classList.toggle('mobile-hidden');
+      dom.btnMobileEyes.classList.toggle('active', !hidden);
+      dom.btnMobileEyes.setAttribute('aria-pressed', String(!hidden));
+    });
+  }
+  // Tap/drag on the 3D canvas dismisses an open mobile controls drawer cleanly
+  dom.viewport.addEventListener('pointerdown', () => {
+    if (dom.controlDock && dom.controlDock.classList.contains('mobile-open')) {
+      setMobileDockOpen(false);
+    }
+  }, { passive: true });
+
   dom.btnPause.addEventListener('click', () => {
     paused = !paused;
     updateHud();
@@ -302,6 +547,8 @@ function bindUI() {
 
   dom.sliderMass.addEventListener('pointerdown', () => { sliderDragging = true; });
   dom.sliderMass.addEventListener('pointerup', () => { sliderDragging = false; });
+  dom.sliderMass.addEventListener('pointercancel', () => { sliderDragging = false; });
+  dom.sliderMass.addEventListener('change', () => { sliderDragging = false; });
   dom.sliderMass.addEventListener('input', () => {
     const m = parseFloat(dom.sliderMass.value);
     env.setMedMass(m);
@@ -327,6 +574,7 @@ function bindUI() {
       if (!env.done) {
         env.manualThrow(btn.dataset.dir, null);
         advancePosesFromEnv();
+        flushImmediateAudio();
         updateHud();
       }
     });
@@ -334,26 +582,24 @@ function bindUI() {
 
   dom.btnHurlCam.addEventListener('click', hurlFromCamera);
 
-  document.querySelectorAll('.cam-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      studio.setCameraPreset(btn.dataset.cam);
-      document.querySelectorAll('.cam-btn').forEach((b) => b.classList.toggle('active', b === btn));
-    });
-  });
-
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
     const k = e.key.toLowerCase();
-    if (k === 'w') { env.manualThrow('FRONT', null); advancePosesFromEnv(); }
-    else if (k === 'a') { env.manualThrow('LEFT', null); advancePosesFromEnv(); }
-    else if (k === 's') { env.manualThrow('BACK', null); advancePosesFromEnv(); }
-    else if (k === 'd') { env.manualThrow('RIGHT', null); advancePosesFromEnv(); }
+    if (k === 'w') { env.manualThrow('FRONT', null); advancePosesFromEnv(); flushImmediateAudio(); }
+    else if (k === 'a') { env.manualThrow('LEFT', null); advancePosesFromEnv(); flushImmediateAudio(); }
+    else if (k === 's') { env.manualThrow('BACK', null); advancePosesFromEnv(); flushImmediateAudio(); }
+    else if (k === 'd') { env.manualThrow('RIGHT', null); advancePosesFromEnv(); flushImmediateAudio(); }
     else if (e.code === 'Space') {
       e.preventDefault();
       hurlFromCamera();
     } else if (k === 'p') {
       paused = !paused;
       updateHud();
+    } else if (k === 'm') {
+      if (sound) {
+        sound.unlock();
+        sound.setMuted(!sound.muted);
+      }
     } else if (k === 'r') {
       resetEpisode();
     }
@@ -362,13 +608,13 @@ function bindUI() {
 
 async function main() {
   try {
-    setLoading(6, 'Fetching manifest, MuJoCo 4.0.1 WASM, and neural weights…');
+    setLoading(6, 'Fetching manifest, MuJoCo 4.0.1 WASM & neural weights…');
 
-    const manifestResp = await fetch('./assets/policy_manifest.json?v=clean1', { cache: 'no-store' });
+    const manifestResp = await fetch('./assets/policy_manifest.json?v=proc1', { cache: 'no-store' });
     if (!manifestResp.ok) throw new Error(`HTTP ${manifestResp.status} loading policy_manifest.json`);
     const manifest = await manifestResp.json();
 
-    const totalAssets = manifest.stlFiles.length + 3;
+    const totalAssets = manifest.stlFiles.length + 4;
     let doneAssets = 0;
     const bump = (label) => {
       doneAssets += 1;
@@ -376,10 +622,11 @@ async function main() {
       setLoading(pct, label);
     };
 
+    sound = new JugglingSoundEngine();
     const stlBytesMap = new Map();
     const [mj, xmlText, weightsAb] = await Promise.all([
       loadMujoco().then((m) => { bump('MuJoCo 4.0.1 WASM ready'); return m; }),
-      fetch('./assets/scene.xml?v=clean1', { cache: 'no-store' }).then((r) => {
+      fetch('./assets/scene.xml?v=proc1', { cache: 'no-store' }).then((r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status} loading scene.xml`);
         return r.text();
       }).then((t) => { bump('Loaded Unitree G1 scene XML'); return t; }),
@@ -387,6 +634,7 @@ async function main() {
         if (!r.ok) throw new Error(`HTTP ${r.status} loading policy_fp32.bin`);
         return r.arrayBuffer();
       }).then((ab) => { bump('Loaded RoleStudentAC neural weights (13 MB)'); return ab; }),
+      sound.preloadVoice('./assets/voice/manifest.json?v=clanko6').then(() => { bump('Loaded Clank-O robot voice pack'); }),
       ...manifest.stlFiles.map(async (fname) => {
         const r = await fetch(`./assets/meshes/${encodeURIComponent(fname)}`);
         if (!r.ok) throw new Error(`HTTP ${r.status} loading ${fname}`);
@@ -414,6 +662,16 @@ async function main() {
     currXquat = new Float32Array(env.model.nbody * 4);
 
     bindUI();
+    // Optional URL override for testing (e.g. ?explodeProb=1); defaults to 0.10
+    const probParam = new URLSearchParams(window.location.search).get('explodeProb');
+    if (probParam !== null) {
+      const parsedProb = parseFloat(probParam);
+      if (Number.isFinite(parsedProb)) {
+        env.explodeProb = Math.min(1.0, Math.max(0.0, parsedProb));
+      }
+    }
+    // Try starting Web Audio immediately on load (succeeds automatically once browser trusts origin)
+    sound.tryAutoUnlock();
     // Fresh random seed, 3.2 kg ready for manual throws, Auto-Fire OFF by default
     resetEpisode(3.2, false);
 
