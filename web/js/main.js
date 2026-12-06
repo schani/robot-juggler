@@ -351,11 +351,11 @@ function updateHud() {
 
   dom.statCatches.textContent = String(catches);
   dom.statBest.textContent = `BEST ${bestCatches}`;
-  dom.statHits.textContent = String(env.medHits);
-  dom.statImp.textContent = `${env.getTotalImpulse().toFixed(1)} N·s`;
-  dom.statTime.textContent = (env.stepCount * env.dt).toFixed(2);
-  dom.hzBadge.textContent = `${simHzEma.toFixed(1)} Hz sim`;
-  dom.stepMsBadge.textContent = `${simStepMsEma.toFixed(1)} ms/step`;
+  if (dom.statHits) dom.statHits.textContent = String(env.medHits);
+  if (dom.statImp) dom.statImp.textContent = `${env.getTotalImpulse().toFixed(1)} N·s`;
+  if (dom.statTime) dom.statTime.textContent = (env.stepCount * env.dt).toFixed(2);
+  if (dom.hzBadge) dom.hzBadge.textContent = `${simHzEma.toFixed(1)} Hz sim`;
+  if (dom.stepMsBadge) dom.stepMsBadge.textContent = `${simStepMsEma.toFixed(1)} ms/step`;
   if (dom.pipMeta) {
     dom.pipMeta.textContent = lastStereoLockText;
   }
@@ -397,7 +397,7 @@ function updateHud() {
           : 'BALL DROPPED';
     b.textContent = `${label} · ${catches} CATCHES · ${env.medHits} HITS · RESTARTING…`;
   } else {
-    b.className = 'event-banner hidden';
+    b.classList.add('hidden');
   }
 }
 
@@ -437,7 +437,7 @@ function animate(now) {
   fpsFrames += 1;
   if (now - fpsLastMs >= 500) {
     const fps = (fpsFrames * 1000) / (now - fpsLastMs);
-    dom.fpsBadge.textContent = `${Math.round(fps)} FPS`;
+    if (dom.fpsBadge) dom.fpsBadge.textContent = `${Math.round(fps)} FPS`;
     fpsFrames = 0;
     fpsLastMs = now;
   }
@@ -672,10 +672,10 @@ async function main() {
     }
     // Try starting Web Audio immediately on load (succeeds automatically once browser trusts origin)
     sound.tryAutoUnlock();
-    // Fresh random seed, 1.0 kg ready for manual throws, Auto-Fire OFF by default
-    resetEpisode(1.0, false);
+    // Fresh random seed, 1.0 kg with Auto-Fire ON by default
+    resetEpisode(1.0, true);
 
-    dom.connDot.className = 'status-dot live';
+    if (dom.connDot) dom.connDot.className = 'status-dot live';
     setLoading(100, 'Ready!');
     dom.loadingOverlay.classList.add('hidden');
     lastFrameMs = performance.now();
@@ -684,7 +684,7 @@ async function main() {
     requestAnimationFrame(animate);
   } catch (err) {
     console.error(err);
-    dom.connDot.className = 'status-dot error';
+    if (dom.connDot) dom.connDot.className = 'status-dot error';
     dom.loadingStatus.textContent = `Boot error: ${err.message}`;
   }
 }

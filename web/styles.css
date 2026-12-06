@@ -227,6 +227,24 @@ html, body {
   opacity: 0.45;
 }
 
+.hero-header {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0 12px 0 2px;
+  text-align: left;
+  font-size: clamp(15px, 1.55vw, 20px);
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  color: #f8fafc;
+  text-shadow: 0 2px 14px rgba(2, 6, 23, 0.85), 0 0 24px rgba(34, 211, 238, 0.22);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
 .stats-strip {
   display: flex;
   align-items: stretch;
@@ -891,45 +909,12 @@ kbd {
     align-items: stretch;
   }
 
-  .hud-brand-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    pointer-events: none;
-  }
-
-  .hud-brand-row > * {
-    pointer-events: auto;
-  }
-
-  .brand-pill {
-    padding: 5px 10px;
-    min-height: 29px;
-    gap: 7px;
-    border-radius: 11px;
-    min-width: 0;
-    overflow: hidden;
-  }
-
-  .brand-text {
-    min-width: 0;
-    overflow: hidden;
-  }
-
-  .brand-title {
-    font-size: 10px;
-    letter-spacing: 0.05em;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .brand-sub { display: none; }
-
   .mobile-top-links {
+    order: 1;
     display: flex;
     align-items: center;
-    gap: 6px;
+    justify-content: center;
+    gap: 8px;
     flex-shrink: 0;
   }
 
@@ -948,18 +933,30 @@ kbd {
     box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
   }
 
+  .hero-header {
+    order: 2;
+    flex: none;
+    padding: 9px 4px 7px;
+    text-align: center;
+    font-size: 14.5px;
+    font-weight: 800;
+    letter-spacing: -0.005em;
+    white-space: normal;
+  }
+
   .stats-strip {
-    flex: 1;
-    justify-content: space-between;
-    gap: 5px;
+    order: 3;
+    flex: none;
+    justify-content: center;
+    gap: 6px;
     min-width: 0;
   }
 
   .stat-card {
-    flex: 1;
-    min-width: 0;
+    flex: 0 0 auto;
+    min-width: 128px;
     max-width: none;
-    padding: 5px 8px;
+    padding: 6px 14px;
     border-radius: 12px;
   }
 
@@ -969,7 +966,7 @@ kbd {
   .stat-sub { font-size: 9.5px; white-space: nowrap; }
 
   .event-banner {
-    top: calc(max(8px, env(safe-area-inset-top)) + 88px);
+    top: calc(max(8px, env(safe-area-inset-top)) + 126px);
     max-width: calc(100vw - 24px);
     padding: 6px 12px;
     font-size: 10.5px;
@@ -1090,19 +1087,6 @@ kbd {
   }
 }
 
-/* Narrow portrait phones: keep compact brand pill + GitHub + X cleanly on the very top row */
-@media (max-width: 560px) {
-  .brand-pill {
-    padding: 5px 9px;
-  }
-  .brand-title {
-    font-size: 10px;
-  }
-  .brand-title-extra {
-    display: none;
-  }
-}
-
 /* Landscape phones (wide & short): single compact top row with GitHub & X right at top, dock on left */
 @media (max-height: 520px) and (min-width: 561px) {
   .hud-top {
@@ -1111,16 +1095,23 @@ kbd {
     justify-content: space-between;
   }
 
-  .hud-brand-row {
+  .mobile-top-links {
+    order: 1;
     justify-content: flex-start;
     gap: 6px;
   }
 
-  .brand-text {
-    display: none;
+  .hero-header {
+    order: 2;
+    flex: 1;
+    padding: 0 8px;
+    text-align: center;
+    font-size: 12px;
+    white-space: nowrap;
   }
 
   .stats-strip {
+    order: 3;
     flex: 0 1 auto;
     justify-content: flex-end;
   }
