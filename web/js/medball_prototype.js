@@ -845,18 +845,18 @@ function syncTopologyGeometry(topo, uniquePos, uniqueStrain = null, showHeatmap 
   const normArr = topo.normArr;
   const colArr = topo.colArr;
 
-  for (let r = 0; r < topo.numRender; r++) {
-    const u = map[r];
-    const ro = r * 3;
-    const uo = u * 3;
-    posArr[ro] = uniquePos[uo];
-    posArr[ro + 1] = uniquePos[uo + 1];
-    posArr[ro + 2] = uniquePos[uo + 2];
-    normArr[ro] = uNorm[uo];
-    normArr[ro + 1] = uNorm[uo + 1];
-    normArr[ro + 2] = uNorm[uo + 2];
+  if (showHeatmap && uniqueStrain) {
+    for (let r = 0; r < topo.numRender; r++) {
+      const u = map[r];
+      const ro = r * 3;
+      const uo = u * 3;
+      posArr[ro] = uniquePos[uo];
+      posArr[ro + 1] = uniquePos[uo + 1];
+      posArr[ro + 2] = uniquePos[uo + 2];
+      normArr[ro] = uNorm[uo];
+      normArr[ro + 1] = uNorm[uo + 1];
+      normArr[ro + 2] = uNorm[uo + 2];
 
-    if (showHeatmap && uniqueStrain) {
       // Strain: negative = compressed/indented (cyan/blue), positive = bulged (amber/red)
       const s = uniqueStrain[u];
       if (s < 0) {
@@ -870,17 +870,24 @@ function syncTopologyGeometry(topo, uniquePos, uniqueStrain = null, showHeatmap 
         colArr[ro + 1] = 1.0 - t * 0.62;
         colArr[ro + 2] = 1.0 - t * 0.90;
       }
-    } else {
-      colArr[ro] = 1.0;
-      colArr[ro + 1] = 1.0;
-      colArr[ro + 2] = 1.0;
+    }
+    topo.geo.attributes.color.needsUpdate = true;
+  } else {
+    for (let r = 0; r < topo.numRender; r++) {
+      const u = map[r];
+      const ro = r * 3;
+      const uo = u * 3;
+      posArr[ro] = uniquePos[uo];
+      posArr[ro + 1] = uniquePos[uo + 1];
+      posArr[ro + 2] = uniquePos[uo + 2];
+      normArr[ro] = uNorm[uo];
+      normArr[ro + 1] = uNorm[uo + 1];
+      normArr[ro + 2] = uNorm[uo + 2];
     }
   }
 
   topo.geo.attributes.position.needsUpdate = true;
   topo.geo.attributes.normal.needsUpdate = true;
-  topo.geo.attributes.color.needsUpdate = true;
-  topo.geo.computeBoundingSphere();
 }
 
 /**

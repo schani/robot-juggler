@@ -10,7 +10,7 @@ import loadMujoco from '../vendor/mujoco/mujoco.js';
 import { G1WasmEnv } from './sim_env.js?v=mb2';
 import { RoleStudentPolicy } from './policy.js?v=mob13';
 import { PinholeStereoCamera } from './stereo_camera.js?v=mob13';
-import { JugglingStudioRenderer } from './stereo_renderer.js?v=mb1';
+import { JugglingStudioRenderer } from './stereo_renderer.js?v=perf1';
 import { JugglingSoundEngine } from './sound_engine.js?v=mb1';
 
 const BEST_STORAGE_KEY = 'g1_juggler_best_catches_v2';
@@ -95,6 +95,7 @@ let lastStereoLockText = '5/5 lock · 0.8cm';
 let lastFrameMs = performance.now();
 let accumulator = 0.0;
 let simStepMsEma = 5.0;
+let renderMsEma = 4.0;
 let simHzEma = 50.0;
 let simStepsWindow = 0;
 let simHzLastMs = performance.now();
@@ -115,6 +116,7 @@ function snapPosesFromEnv() {
   studio.clearTrails();
   studio.clearSparks();
   studio.clearExplosion();
+  studio.resetTelemetry();
 }
 
 function drawStereoStaticSnow() {
@@ -206,6 +208,7 @@ function stepSimOnce() {
   const t0 = performance.now();
 
   let action;
+  let proprio = null;
   if (env._exploded) {
     // Head & stereo cameras have detonated: show static snow on onboard eyes & coast balls
     if (env.stepCount % 2 === 0) {
@@ -224,7 +227,7 @@ function stepSimOnce() {
     }
 
     // 2. Read strictly onboard noisy proprioception (joints + IMU + touch + prevAction)
-    const proprio = env.getProprio();
+    proprio = env.getProprio();
 
     // 3. Strictly onboard RoleStudentAC inference (top-to-bottom RGBA -> flipY = false)
     action = policy.step(leftRGBA, rightRGBA, proprio, false);
@@ -309,6 +312,8 @@ function stepSimOnce() {
     for (const ev of evs) {
       if (ev.type === 'spark' && ev.pos) {
         studio.emitSparkBurst(ev.pos, ev.count, ev.intensity, Boolean(ev.compact), ev.dir || null);
+      } else if ((ev.type === 'medhit' || ev.type === 'medbounce' || ev.type === 'crash') && ev.pos) {
+        studio.emitDustPuff(ev.pos, ev.intensity || 0.7, false);
       } else if (ev.type === 'explode' && ev.pos) {
         studio.triggerExplosion(ev.pos);
         drawStereoStaticSnow();
@@ -330,8 +335,21 @@ function stepSimOnce() {
     }
   }
 
-  // 6. Update motion trails
+  // 6. Update motion trails & live robotics-bay telemetry monitors (actual IMU, touch, GRU-384 & 35-DoF policy!)
   studio.updateTrailsFromXpos(currXpos);
+  const hasMedHit = evs.some((e) => e.type === 'medhit');
+  studio.updateTelemetry({
+    proprio,
+    h1: policy.h1,
+    action: policy.action,
+    ballP: policy.ballP,
+    stereo: policy.stereo,
+    catches: env.cascadeCatches,
+    medHits: env.medHits,
+    fell: env.fell,
+    exploded: hasExplode,
+    medHitNow: hasMedHit,
+  });
 
   if (env.done) {
     doneWaitUntilMs = performance.now() + 150;
@@ -346,6 +364,20 @@ function stepSimOnce() {
   simStepsWindow += 1;
 }
 
+const _hudCache = {
+  catches: -1,
+  best: -1,
+  hits: -1,
+  pipMeta: '',
+  paused: null,
+  autoMed: null,
+  mass: '',
+  speed: -1,
+  bannerClass: '',
+  bannerText: '',
+  segBtns: null,
+};
+
 function updateHud() {
   const catches = env.cascadeCatches;
   if (catches > bestCatches) {
@@ -353,34 +385,61 @@ function updateHud() {
     saveBestCatches(bestCatches);
   }
 
-  dom.statCatches.textContent = String(catches);
-  dom.statBest.textContent = `BEST ${bestCatches}`;
-  if (dom.statHits) dom.statHits.textContent = String(env.medHits);
+  if (_hudCache.catches !== catches) {
+    _hudCache.catches = catches;
+    dom.statCatches.textContent = String(catches);
+  }
+  if (_hudCache.best !== bestCatches) {
+    _hudCache.best = bestCatches;
+    dom.statBest.textContent = `BEST ${bestCatches}`;
+  }
+  if (dom.statHits && _hudCache.hits !== env.medHits) {
+    _hudCache.hits = env.medHits;
+    dom.statHits.textContent = String(env.medHits);
+  }
   if (dom.statImp) dom.statImp.textContent = `${env.getTotalImpulse().toFixed(1)} N·s`;
   if (dom.statTime) dom.statTime.textContent = (env.stepCount * env.dt).toFixed(2);
   if (dom.hzBadge) dom.hzBadge.textContent = `${simHzEma.toFixed(1)} Hz sim`;
   if (dom.stepMsBadge) dom.stepMsBadge.textContent = `${simStepMsEma.toFixed(1)} ms/step`;
-  if (dom.pipMeta) {
+  if (dom.pipMeta && _hudCache.pipMeta !== lastStereoLockText) {
+    _hudCache.pipMeta = lastStereoLockText;
     dom.pipMeta.textContent = lastStereoLockText;
   }
 
-  dom.btnPause.textContent = paused ? 'Resume' : 'Pause';
-  dom.chkAutoMed.checked = env.autoMed;
-  if (!sliderDragging) {
-    dom.sliderMass.value = String(env.medBallMass);
+  if (_hudCache.paused !== paused) {
+    _hudCache.paused = paused;
+    dom.btnPause.textContent = paused ? 'Resume' : 'Pause';
   }
-  dom.massReadout.textContent = env.medBallMass <= 0.05 ? 'OFF' : `${env.medBallMass.toFixed(1)} kg`;
+  if (_hudCache.autoMed !== env.autoMed) {
+    _hudCache.autoMed = env.autoMed;
+    dom.chkAutoMed.checked = env.autoMed;
+  }
+  const massStr = env.medBallMass <= 0.05 ? 'OFF' : `${env.medBallMass.toFixed(1)} kg`;
+  if (_hudCache.mass !== massStr) {
+    _hudCache.mass = massStr;
+    if (!sliderDragging) {
+      dom.sliderMass.value = String(env.medBallMass);
+    }
+    dom.massReadout.textContent = massStr;
+  }
 
-  document.querySelectorAll('.seg-btn').forEach((b) => {
-    b.classList.toggle('active', Math.abs(parseFloat(b.dataset.speed) - speed) < 0.05);
-  });
+  if (_hudCache.speed !== speed) {
+    _hudCache.speed = speed;
+    if (!_hudCache.segBtns) {
+      _hudCache.segBtns = Array.from(document.querySelectorAll('.seg-btn'));
+    }
+    for (const btn of _hudCache.segBtns) {
+      btn.classList.toggle('active', Math.abs(parseFloat(btn.dataset.speed) - speed) < 0.05);
+    }
+  }
 
-  const b = dom.eventBanner;
+  let nextClass = 'event-banner hidden';
+  let nextText = _hudCache.bannerText;
   if (env.hitFlashSteps > 0) {
-    b.className = 'event-banner hit';
-    b.textContent = `SOLID ${env.medBallMass.toFixed(1)} kg HIT · ${env.lastHitDir} · ${env.lastHitImp.toFixed(2)} N·s`;
+    nextClass = 'event-banner hit';
+    nextText = `SOLID ${env.medBallMass.toFixed(1)} kg HIT · ${env.lastHitDir} · ${env.lastHitImp.toFixed(2)} N·s`;
   } else if (env.failed && !env.done) {
-    b.className = 'event-banner done';
+    nextClass = 'event-banner done';
     const label = env._exploded
       ? 'ROBOT EXPLODED'
       : env.fell
@@ -389,9 +448,9 @@ function updateHud() {
           ? 'STALLED'
           : 'BALL DROPPED';
     const rem = Math.max(0, (env.postFailLimit - env.postFailSteps) * env.dt).toFixed(1);
-    b.textContent = `${label} · ${catches} CATCHES · ${env.medHits} HITS · RESTART IN ${rem}s`;
+    nextText = `${label} · ${catches} CATCHES · ${env.medHits} HITS · RESTART IN ${rem}s`;
   } else if (env.done) {
-    b.className = 'event-banner done';
+    nextClass = 'event-banner done';
     const label = env._exploded
       ? 'ROBOT EXPLODED'
       : env.fell
@@ -399,9 +458,16 @@ function updateHud() {
         : env.termReason === 'stalled'
           ? 'STALLED'
           : 'BALL DROPPED';
-    b.textContent = `${label} · ${catches} CATCHES · ${env.medHits} HITS · RESTARTING…`;
-  } else {
-    b.classList.add('hidden');
+    nextText = `${label} · ${catches} CATCHES · ${env.medHits} HITS · RESTARTING…`;
+  }
+  const b = dom.eventBanner;
+  if (_hudCache.bannerClass !== nextClass) {
+    _hudCache.bannerClass = nextClass;
+    b.className = nextClass;
+  }
+  if (_hudCache.bannerText !== nextText) {
+    _hudCache.bannerText = nextText;
+    b.textContent = nextText;
   }
   syncAudioUnlockUi();
 }
@@ -431,13 +497,15 @@ function animate(now) {
     }
   }
 
-  // Smoothly modulate continuous sci-fi joint servos with live 3D stereo pan & distance rolloff
-  if (sound) {
+  // Smoothly modulate continuous sci-fi joint servos only when audio is actually live & unmuted
+  if (sound && !sound.muted && sound.ctx && sound.ctx.state === 'running') {
     sound.updateServos(env.getJointMotionMetrics(), speed, paused, !env.done && !env.fell && !env._exploded, studio.camera);
   }
 
   const alpha = paused || env.done ? 1.0 : Math.min(1.0, Math.max(0.0, accumulator / env.dt));
+  const tr0 = performance.now();
   studio.renderStudio(prevXpos, currXpos, prevXquat, currXquat, alpha, paused ? 0.0 : speed);
+  renderMsEma = 0.9 * renderMsEma + 0.1 * (performance.now() - tr0);
 
   fpsFrames += 1;
   if (now - fpsLastMs >= 500) {
@@ -687,7 +755,7 @@ async function main() {
     if (!manifestResp.ok) throw new Error(`HTTP ${manifestResp.status} loading policy_manifest.json`);
     const manifest = await manifestResp.json();
 
-    const totalAssets = manifest.stlFiles.length + 4;
+    const totalAssets = manifest.stlFiles.length + 5;
     let doneAssets = 0;
     const bump = (label) => {
       doneAssets += 1;
@@ -695,8 +763,24 @@ async function main() {
       setLoading(pct, label);
     };
 
+    const loadRobotLods = async () => {
+      try {
+        const [jm, bm] = await Promise.all([
+          fetch('./assets/robot_lods.json?v=perf1'),
+          fetch('./assets/robot_lods.bin?v=perf1'),
+        ]);
+        if (!jm.ok || !bm.ok) return null;
+        const [lodManifest, lodBuffer] = await Promise.all([jm.json(), bm.arrayBuffer()]);
+        bump('Loaded optimized robot render LODs');
+        return { manifest: lodManifest, buffer: lodBuffer };
+      } catch (_) {
+        bump('Using full STL meshes');
+        return null;
+      }
+    };
+
     const stlBytesMap = new Map();
-    const [mj, xmlText, weightsAb] = await Promise.all([
+    const [mj, xmlText, weightsAb, robotLods] = await Promise.all([
       loadMujoco().then((m) => { bump('MuJoCo 4.0.1 WASM ready'); return m; }),
       fetch('./assets/scene.xml?v=mb1', { cache: 'no-store' }).then((r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status} loading scene.xml`);
@@ -706,6 +790,7 @@ async function main() {
         if (!r.ok) throw new Error(`HTTP ${r.status} loading policy_fp32.bin`);
         return r.arrayBuffer();
       }).then((ab) => { bump('Loaded RoleStudentAC neural weights (13 MB)'); return ab; }),
+      loadRobotLods(),
       sound.preloadVoice('./assets/voice/manifest.json?v=clanko6').then(() => { bump('Loaded Clank-O robot voice pack'); }),
       ...manifest.stlFiles.map(async (fname) => {
         const r = await fetch(`./assets/meshes/${encodeURIComponent(fname)}`);
@@ -726,7 +811,7 @@ async function main() {
     pipImageData = stereoCtx.createImageData(256, 128);
 
     const sceneManifest = env.buildSceneManifest();
-    studio.buildFromManifest(sceneManifest, stlBytesMap);
+    studio.buildFromManifest(sceneManifest, stlBytesMap, robotLods);
 
     prevXpos = new Float32Array(env.model.nbody * 3);
     currXpos = new Float32Array(env.model.nbody * 3);
@@ -751,6 +836,17 @@ async function main() {
     resetEpisode(1.0, true);
 
     if (dom.connDot) dom.connDot.className = 'status-dot live';
+    window.__jugglerPerf = () => ({
+      simStepMs: +simStepMsEma.toFixed(2),
+      renderCpuMs: +renderMsEma.toFixed(2),
+      simHz: +simHzEma.toFixed(1),
+      pixelRatio: studio.renderer.getPixelRatio(),
+      calls: studio.renderer.info.render.calls,
+      triangles: studio.renderer.info.render.triangles,
+      geometries: studio.renderer.info.memory.geometries,
+      textures: studio.renderer.info.memory.textures,
+      programs: studio.renderer.info.programs ? studio.renderer.info.programs.length : 0,
+    });
     setLoading(100, 'Ready!');
     dom.loadingOverlay.classList.add('hidden');
     lastFrameMs = performance.now();

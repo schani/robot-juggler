@@ -10,15 +10,46 @@
 import * as THREE from 'three';
 import { STLLoader } from '../vendor/STLLoader.js';
 import { XPBDBeanbagMedball } from './medball_prototype.js?v=mb1';
+import {
+  buildRoboticsLabPMREM,
+  buildConcreteFloorTextures,
+  buildFloorGeometryWithAO,
+  buildJugglingBallMaterial,
+  buildContactShadowTexture,
+  buildSoftDotTexture,
+  buildDustPuffTexture,
+  LiveTelemetryDisplay,
+  buildRoboticsLabArchitecture,
+  createRobotMaterialPalette,
+  pickRobotMaterial,
+  buildStereoCameraRigMesh,
+  smoothCreaseNormals,
+} from './realism_assets.js?v=perf1';
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 
-const BALL_TRAIL_COLORS = [0xef4444, 0xfacc15, 0x3b82f6, 0x22c55e, 0xec4899];
-const TRAIL_LEN = 26;
-const MED_TRAIL_LEN = 18;
+const BALL_TRAIL_COLORS = [0xdc3535, 0xeab308, 0x2574eb, 0x1ea84b, 0xd938a8];
+const TRAIL_LEN = 22;
+const MED_TRAIL_LEN = 16;
 const MAX_SPARKS = 1200;
 const MAX_ARCS = 14;
 const ARC_SEGS = 6;
+const MAX_DUST_PUFFS = 72;
+const HERO_SMOOTH_MESHES = new Set([
+  'head_link.STL',
+  'torso_link_rev_1_0.STL',
+  'pelvis_contour_link.STL',
+  'left_knee_link.STL',
+  'right_knee_link.STL',
+  'left_hip_yaw_link.STL',
+  'right_hip_yaw_link.STL',
+  'left_hip_roll_link.STL',
+  'right_hip_roll_link.STL',
+  'left_shoulder_yaw_link.STL',
+  'right_shoulder_yaw_link.STL',
+  'left_elbow_link.STL',
+  'right_elbow_link.STL',
+]);
 
 /**
  * Photorealistic incandescent motion-blur streak texture (u=0 tail -> u=1 hot head, v=0.5 centerline).
@@ -134,81 +165,30 @@ function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-function buildStudioFloorTexture() {
-  const size = 512;
+/** Soft longitudinal + cross-sectional alpha-fade texture for silky motion-blur ribbons. */
+function buildMotionTrailTexture() {
+  const w = 64, h = 16;
   const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
+  canvas.width = w; canvas.height = h;
   const ctx = canvas.getContext('2d');
-
-  ctx.fillStyle = '#182234';
-  ctx.fillRect(0, 0, size, size);
-  ctx.fillStyle = '#1d293e';
-  ctx.fillRect(0, 0, size / 2, size / 2);
-  ctx.fillRect(size / 2, size / 2, size / 2, size / 2);
-
-  ctx.strokeStyle = 'rgba(56, 189, 248, 0.11)';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(1, 1, size - 2, size - 2);
-  ctx.beginPath();
-  ctx.moveTo(size / 2, 0); ctx.lineTo(size / 2, size);
-  ctx.moveTo(0, size / 2); ctx.lineTo(size, size / 2);
-  ctx.stroke();
-
+  const img = ctx.createImageData(w, h);
+  const d = img.data;
+  for (let y = 0; y < h; y++) {
+    const dy = (y - (h - 1) * 0.5) / ((h - 1) * 0.5);
+    const cross = Math.exp(-dy * dy * 4.5);
+    for (let x = 0; x < w; x++) {
+      const u = x / (w - 1); // 0 = old tail, 1 = ball head
+      const along = Math.pow(u, 1.85) * (u > 0.94 ? Math.cos(((u - 0.94) / 0.06) * Math.PI * 0.5) : 1.0);
+      const a = clamp(along * cross, 0, 1);
+      const idx = (y * w + x) * 4;
+      d[idx] = 255; d[idx + 1] = 255; d[idx + 2] = 255;
+      d[idx + 3] = Math.round(a * 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
   const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(22, 22);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
   return tex;
-}
-
-function makeStudioMaterial(g) {
-  const [r, gr, b, a] = g.rgba;
-  const col = new THREE.Color(r, gr, b);
-
-  if (g.name === 'floor') {
-    return new THREE.MeshStandardMaterial({
-      map: buildStudioFloorTexture(),
-      roughness: 0.78,
-      metalness: 0.08,
-    });
-  }
-  if (g.name.startsWith('ball_')) {
-    return new THREE.MeshStandardMaterial({
-      color: col,
-      emissive: col.clone().multiplyScalar(0.14),
-      roughness: 0.26,
-      metalness: 0.08,
-    });
-  }
-  if (g.name === 'med_ball_geom') {
-    return new THREE.MeshStandardMaterial({
-      color: new THREE.Color(0x8b2cf5),
-      emissive: new THREE.Color(0x3b0764),
-      emissiveIntensity: 0.32,
-      roughness: 0.38,
-      metalness: 0.14,
-    });
-  }
-  if (g.name === 'med_ball_stripe') {
-    return new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
-      emissive: 0x334155,
-      emissiveIntensity: 0.2,
-      roughness: 0.32,
-      metalness: 0.05,
-    });
-  }
-  const isDark = r < 0.35 && gr < 0.35 && b < 0.35;
-  return new THREE.MeshStandardMaterial({
-    color: isDark ? new THREE.Color(0x1f2733) : new THREE.Color(0xb8c2d1),
-    roughness: isDark ? 0.56 : 0.34,
-    metalness: isDark ? 0.24 : 0.50,
-    transparent: a < 0.99,
-    opacity: a,
-  });
 }
 
 export class JugglingStudioRenderer {
@@ -216,27 +196,43 @@ export class JugglingStudioRenderer {
     this.containerEl = containerEl;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0b1220);
-    this.scene.fog = new THREE.FogExp2(0x0b1220, 0.042);
+    this.scene.background = new THREE.Color(0x10141c);
+    this.scene.fog = new THREE.FogExp2(0x131822, 0.023);
 
-    this.camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.04, 60);
+    this.camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.04, 65);
     this.camera.up.set(0, 0, 1);
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this._isCoarseMobile = Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this._isCoarseMobile ? 1.75 : 2));
+    const nativeDpr = window.devicePixelRatio || 1;
+    const dprParam = parseFloat(new URLSearchParams(window.location.search).get('dpr'));
+    const maxAutoDpr = Math.min(nativeDpr, this._isCoarseMobile ? 1.5 : 1.75);
+    const initDpr = Number.isFinite(dprParam)
+      ? clamp(dprParam, 0.75, 2.0)
+      : Math.min(nativeDpr, this._isCoarseMobile ? 1.25 : 1.5);
+    this._dprLocked = Number.isFinite(dprParam);
+    this._curDpr = initDpr;
+    this._minDpr = 1.0;
+    this._maxDpr = maxAutoDpr;
+    this._frameMsEma = 14.0;
+    this._dprAdjustCooldown = 2.5; // let boot & first frames settle before adapting DPR
+    this.renderer.setPixelRatio(this._curDpr);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMapping = THREE.AgXToneMapping !== undefined ? THREE.AgXToneMapping : THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
     this.containerEl.appendChild(this.renderer.domElement);
+
+    // Physically-based HDR Z-up Studio / Robotics Bay IBL environment for realistic metal & glass reflections
+    this.scene.environment = buildRoboticsLabPMREM(this.renderer);
+    this.scene.environmentIntensity = 1.02;
 
     // Direct spherical orbit state strictly centered around the juggler (+ Shift-drag / 2-finger strafe)
     this.camYaw = -0.56;
     this.camPitch = 0.11;
-    this.camDist = 2.68;
-    this.camTargetZ = 0.98;
+    this.camDist = 2.82;
+    this.camTargetZ = 0.94;
     this._aspectDistScale = 1.0;
     this.tgtYaw = this.camYaw;
     this.tgtPitch = this.camPitch;
@@ -255,54 +251,65 @@ export class JugglingStudioRenderer {
 
     this._bindCameraInput(this.renderer.domElement);
 
-    // Studio 3-point lighting
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.95);
+    // Physically-balanced Robotics Lab Studio Lighting (paired with HDR PMREM softboxes!)
+    const hemi = new THREE.HemisphereLight(0xdce8f8, 0x2c3037, 0.42);
     hemi.position.set(0, 0, 8);
     this.scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 2.15);
-    keyLight.position.set(3.2, -2.4, 5.4);
-    keyLight.castShadow = true;
-    const shadowRes = this._isCoarseMobile ? 1024 : 2048;
-    keyLight.shadow.mapSize.set(shadowRes, shadowRes);
-    keyLight.shadow.camera.near = 0.5;
-    keyLight.shadow.camera.far = 16;
-    const d = 3.8;
-    keyLight.shadow.camera.left = -d;
-    keyLight.shadow.camera.right = d;
-    keyLight.shadow.camera.top = d;
-    keyLight.shadow.camera.bottom = -d;
-    keyLight.shadow.bias = -0.0005;
-    this.scene.add(keyLight);
+    // Primary 3/4 cinema cross-key softbox (sweeps diagonally across robot for sculpted shadows & relief!)
+    this._keyTarget = new THREE.Object3D();
+    this._keyTarget.position.set(0.1, 0.0, 0.85);
+    this.scene.add(this._keyTarget);
 
-    const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.75);
-    fillLight.position.set(-2.6, 2.8, 2.6);
+    this._keyLight = new THREE.DirectionalLight(0xfff6e9, 2.75);
+    this._keyLight.position.set(3.0, 2.8, 5.4);
+    this._keyLight.target = this._keyTarget;
+    this._keyLight.castShadow = true;
+    const shadowRes = this._isCoarseMobile ? 1024 : 1536;
+    this._keyLight.shadow.mapSize.set(shadowRes, shadowRes);
+    this._keyLight.shadow.camera.near = 0.8;
+    this._keyLight.shadow.camera.far = 14.5;
+    const d = 2.45;
+    this._keyLight.shadow.camera.left = -d;
+    this._keyLight.shadow.camera.right = d;
+    this._keyLight.shadow.camera.top = d;
+    this._keyLight.shadow.camera.bottom = -d;
+    this._keyLight.shadow.bias = -0.00025;
+    this._keyLight.shadow.normalBias = 0.012;
+    this._keyLight.shadow.radius = 2.0;
+    this.scene.add(this._keyLight);
+
+    // Soft cool bounce fill on shadow side
+    const fillLight = new THREE.DirectionalLight(0xbcd8f6, 0.68);
+    fillLight.position.set(-3.6, -4.2, 3.6);
     this.scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0xc084fc, 0.55);
-    rimLight.position.set(-2.5, -1.5, 2.8);
+    // Warm architectural back-rim light separating the robot's dark silhouette from the far bay wall
+    const rimLight = new THREE.DirectionalLight(0xf6d2a8, 0.65);
+    rimLight.position.set(-4.4, 3.2, 3.2);
     this.scene.add(rimLight);
 
-    // Concentric distance rings on studio floor
-    for (const r of [0.5, 1.0, 1.5, 2.0, 3.0]) {
-      const ringGeo = new THREE.RingGeometry(r - 0.006, r + 0.006, 72);
-      const ringMat = new THREE.MeshBasicMaterial({
-        color: r === 1.0 ? 0x22d3ee : 0x38bdf8,
-        transparent: true,
-        opacity: r === 1.0 ? 0.28 : 0.13,
-        side: THREE.DoubleSide,
-      });
-      const ring = new THREE.Mesh(ringGeo, ringMat);
-      ring.position.z = 0.002;
-      this.scene.add(ring);
-    }
+    // Grounded 24m x 24m Robotics Motion-Capture & Testing Hall + Live Wall & Cart Telemetry Displays
+    this._contactShadowTex = buildContactShadowTexture();
+    this._telemetryDisplay = new LiveTelemetryDisplay(this._isCoarseMobile);
+    this._labGroup = buildRoboticsLabArchitecture(
+      this.scene,
+      this._contactShadowTex,
+      this._isCoarseMobile,
+      this._telemetryDisplay.texture
+    );
 
+    this._trailTex = buildMotionTrailTexture();
     this.trailGroup = new THREE.Group();
     this.scene.add(this.trailGroup);
 
+    // Real-time Contact Ambient Occlusion Shadows (feet, pelvis, medball, low balls)
+    this._initContactShadows();
+    // Airborne light-pool dust motes + transient gym-chalk impact dust & electrical scorch smoke
+    this._initAtmosphereAndDust();
     // 3D Ballistic Electrical Joint Spark Spray + Dynamic Electric Arc PointLights
     this._initSparkSystem();
-    // Dramatic Robot Explosion VFX (fireball, shockwave ring, smoke puff, flash light, camera shake)
+    // Dramatic Robot Explosion VFX (fragment physics, sparks, flash light, camera shake)
     this._initExplosionVfx();
 
     this.nbody = 0;
@@ -313,6 +320,8 @@ export class JugglingStudioRenderer {
     this._bodySizeClass = new Map(); // 'heavy' | 'med' | 'light'
     this.pelvisBodyId = 1;
     this.headBodyId = -1;
+    this.leftFootBodyId = -1;
+    this.rightFootBodyId = -1;
     this.ballBodyIds = [];
     this.medBallBodyId = -1;
     this.ballTrails = [];
@@ -489,16 +498,34 @@ export class JugglingStudioRenderer {
     this.camera.updateMatrixWorld();
   }
 
-  _createTrail(maxPts, colorHex, opacity) {
-    const positions = new Float32Array(maxPts * 3);
+  _createTrail(maxPts, colorHex, opacity, headWidth = 0.0046) {
+    const maxSegs = Math.max(1, maxPts - 1);
+    const positions = new Float32Array(maxSegs * 4 * 3);
+    const uvs = new Float32Array(maxSegs * 4 * 2);
+    const indices = new Uint16Array(maxSegs * 6);
+    for (let i = 0; i < maxSegs; i++) {
+      const v0 = i * 4;
+      const io = i * 6;
+      indices[io] = v0;     indices[io + 1] = v0 + 1; indices[io + 2] = v0 + 2;
+      indices[io + 3] = v0 + 2; indices[io + 4] = v0 + 1; indices[io + 5] = v0 + 3;
+    }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(new THREE.BufferAttribute(indices, 1));
     geo.setDrawRange(0, 0);
-    const mat = new THREE.LineBasicMaterial({ color: colorHex, transparent: true, opacity });
-    const line = new THREE.Line(geo, mat);
-    line.frustumCulled = false;
-    this.trailGroup.add(line);
-    return { line, positions, maxPts, pts: [] };
+    const mat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      map: this._trailTex,
+      transparent: true,
+      opacity,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.frustumCulled = false;
+    this.trailGroup.add(mesh);
+    return { line: mesh, positions, uvs, maxPts, headWidth, pts: [] };
   }
 
   _pushTrailPoint(trail, x, y, z, jumpThresh = 0.45) {
@@ -511,14 +538,62 @@ export class JugglingStudioRenderer {
     }
     trail.pts.push([x, y, z]);
     if (trail.pts.length > trail.maxPts) trail.pts.shift();
-    const arr = trail.positions;
-    for (let i = 0; i < trail.pts.length; i++) {
-      arr[3 * i] = trail.pts[i][0];
-      arr[3 * i + 1] = trail.pts[i][1];
-      arr[3 * i + 2] = trail.pts[i][2];
+  }
+
+  _updateRibbonTrail(trail, cx, cy, cz) {
+    const n = trail.pts.length;
+    if (n < 2) {
+      if (trail.line.geometry.drawRange.count > 0) {
+        trail.line.geometry.setDrawRange(0, 0);
+      }
+      return;
     }
+    const segs = n - 1;
+    const pos = trail.positions;
+    const uv = trail.uvs;
+    const hwMax = trail.headWidth;
+    let qCount = 0;
+
+    for (let i = 0; i < segs; i++) {
+      const a = trail.pts[i];
+      const b = trail.pts[i + 1];
+      const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+      const len = Math.hypot(dx, dy, dz);
+      if (len < 1e-5) continue;
+      const dnx = dx / len, dny = dy / len, dnz = dz / len;
+
+      const vx = cx - 0.5 * (a[0] + b[0]);
+      const vy = cy - 0.5 * (a[1] + b[1]);
+      const vz = cz - 0.5 * (a[2] + b[2]);
+      let sx = dny * vz - dnz * vy;
+      let sy = dnz * vx - dnx * vz;
+      let sz = dnx * vy - dny * vx;
+      const sLen = Math.hypot(sx, sy, sz);
+      if (sLen < 1e-5) { sx = 0; sy = 1; sz = 0; }
+      else { sx /= sLen; sy /= sLen; sz /= sLen; }
+
+      const u0 = i / segs;
+      const u1 = (i + 1) / segs;
+      const w0 = hwMax * (0.12 + 0.88 * u0);
+      const w1 = hwMax * (0.12 + 0.88 * u1);
+
+      const po = qCount * 12;
+      pos[po]     = a[0] - sx * w0; pos[po + 1]  = a[1] - sy * w0; pos[po + 2]  = a[2] - sz * w0;
+      pos[po + 3] = a[0] + sx * w0; pos[po + 4]  = a[1] + sy * w0; pos[po + 5]  = a[2] + sz * w0;
+      pos[po + 6] = b[0] - sx * w1; pos[po + 7]  = b[1] - sy * w1; pos[po + 8]  = b[2] - sz * w1;
+      pos[po + 9] = b[0] + sx * w1; pos[po + 10] = b[1] + sy * w1; pos[po + 11] = b[2] + sz * w1;
+
+      const uo = qCount * 8;
+      uv[uo]     = u0; uv[uo + 1] = 0;
+      uv[uo + 2] = u0; uv[uo + 3] = 1;
+      uv[uo + 4] = u1; uv[uo + 5] = 0;
+      uv[uo + 6] = u1; uv[uo + 7] = 1;
+      qCount += 1;
+    }
+
     trail.line.geometry.attributes.position.needsUpdate = true;
-    trail.line.geometry.setDrawRange(0, trail.pts.length);
+    trail.line.geometry.attributes.uv.needsUpdate = true;
+    trail.line.geometry.setDrawRange(0, qCount * 6);
   }
 
   clearTrails() {
@@ -534,6 +609,291 @@ export class JugglingStudioRenderer {
     this._medXpbdAccum = 0.0;
     if (this.medBallSoft) {
       this.medBallSoft.mesh.visible = false;
+    }
+  }
+
+  _initContactShadows() {
+    this._shadowGroup = new THREE.Group();
+    this.scene.add(this._shadowGroup);
+
+    const makeBlob = (baseOpacity) => {
+      const mat = new THREE.MeshBasicMaterial({
+        map: this._contactShadowTex,
+        transparent: true,
+        opacity: baseOpacity,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
+      mesh.position.z = 0.0028;
+      mesh.visible = false;
+      this._shadowGroup.add(mesh);
+      return mesh;
+    };
+
+    this._aoPelvis = makeBlob(0.32);
+    this._aoLeftFoot = makeBlob(0.56);
+    this._aoRightFoot = makeBlob(0.56);
+    this._aoMedBall = makeBlob(0.62);
+    this._aoBalls = Array.from({ length: 5 }, () => makeBlob(0.42));
+  }
+
+  _updateContactShadows() {
+    if (!this._aoPelvis) return;
+
+    // 1. Broad soft body AO pool under robot pelvis while intact
+    const pelGrp = this.bodyGroups[this.pelvisBodyId];
+    if (pelGrp && !this._exploded) {
+      const pz = Math.max(0, pelGrp.position.z);
+      const s = 0.82 + pz * 0.45;
+      this._aoPelvis.visible = true;
+      this._aoPelvis.position.set(pelGrp.position.x + 0.04, pelGrp.position.y, 0.0026);
+      this._aoPelvis.scale.set(s, s * 0.92, 1);
+      this._aoPelvis.material.opacity = clamp(0.34 - pz * 0.10, 0.10, 0.34);
+    } else {
+      this._aoPelvis.visible = false;
+    }
+
+    // 2. Crisp contact AO ovals directly beneath Left & Right rubber feet!
+    const updateFootAo = (mesh, bid) => {
+      const g = bid >= 0 ? this.bodyGroups[bid] : null;
+      if (!g || this._exploded) {
+        mesh.visible = false;
+        return;
+      }
+      const fz = Math.max(0, g.position.z - 0.032);
+      const vis = fz < 0.42;
+      mesh.visible = vis;
+      if (!vis) return;
+      const t = clamp(1.0 - fz / 0.42, 0, 1);
+      const spread = 1.0 + fz * 1.9;
+      mesh.position.set(g.position.x + 0.03, g.position.y, 0.0030);
+      mesh.scale.set(0.31 * spread, 0.16 * spread, 1);
+      // Align oval roughly with foot yaw
+      const q = g.quaternion;
+      const yaw = Math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z));
+      mesh.rotation.z = yaw;
+      mesh.material.opacity = 0.62 * t * t;
+    };
+    updateFootAo(this._aoLeftFoot, this.leftFootBodyId);
+    updateFootAo(this._aoRightFoot, this.rightFootBodyId);
+
+    // 3. Heavy Wall-Ball contact shadow (grounds the deformable beanbag solidly on concrete!)
+    const medGrp = this.medBallBodyId >= 0 ? this.bodyGroups[this.medBallBodyId] : null;
+    if (medGrp && Math.abs(medGrp.position.x) < 10 && Math.abs(medGrp.position.y) < 10) {
+      const mz = Math.max(0, medGrp.position.z - 0.11);
+      if (mz < 2.2) {
+        const t = clamp(1.0 - mz / 2.2, 0, 1);
+        const r = 0.34 + mz * 0.36;
+        this._aoMedBall.visible = true;
+        this._aoMedBall.position.set(medGrp.position.x, medGrp.position.y, 0.0032);
+        this._aoMedBall.scale.set(r, r, 1);
+        this._aoMedBall.material.opacity = 0.68 * t * t;
+      } else {
+        this._aoMedBall.visible = false;
+      }
+    } else {
+      this._aoMedBall.visible = false;
+    }
+
+    // 4. Low juggling ball contact shadows (whenever balls near floor / dropped)
+    for (let i = 0; i < this.ballBodyIds.length && i < this._aoBalls.length; i++) {
+      const bg = this.bodyGroups[this.ballBodyIds[i]];
+      const bm = this._aoBalls[i];
+      if (!bg) { bm.visible = false; continue; }
+      const bz = Math.max(0, bg.position.z - 0.0335);
+      if (bz < 0.72) {
+        const t = clamp(1.0 - bz / 0.72, 0, 1);
+        const r = 0.11 + bz * 0.24;
+        bm.visible = true;
+        bm.position.set(bg.position.x, bg.position.y, 0.0034);
+        bm.scale.set(r, r, 1);
+        bm.material.opacity = 0.54 * t * t;
+      } else {
+        bm.visible = false;
+      }
+    }
+  }
+
+  _initAtmosphereAndDust() {
+    // 1. Subtle floating airborne lab dust motes drifting lazily in the overhead softbox light pool
+    const nMotes = this._isCoarseMobile ? 40 : 85;
+    this._moteBase = new Float32Array(nMotes * 3);
+    this._motePhase = new Float32Array(nMotes);
+    this._motePos = new Float32Array(nMotes * 3);
+    for (let i = 0; i < nMotes; i++) {
+      const x = (Math.random() - 0.5) * 6.8;
+      const y = (Math.random() - 0.5) * 6.8;
+      const z = 0.35 + Math.random() * 4.4;
+      this._moteBase[i * 3] = x;
+      this._moteBase[i * 3 + 1] = y;
+      this._moteBase[i * 3 + 2] = z;
+      this._motePos[i * 3] = x;
+      this._motePos[i * 3 + 1] = y;
+      this._motePos[i * 3 + 2] = z;
+      this._motePhase[i] = Math.random() * Math.PI * 2;
+    }
+    const moteGeo = new THREE.BufferGeometry();
+    moteGeo.setAttribute('position', new THREE.BufferAttribute(this._motePos, 3));
+    const moteMat = new THREE.PointsMaterial({
+      color: 0xd8e0ec,
+      map: buildSoftDotTexture(),
+      size: 0.022,
+      transparent: true,
+      opacity: 0.14,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+    this._motePoints = new THREE.Points(moteGeo, moteMat);
+    this._motePoints.frustumCulled = false;
+    this.scene.add(this._motePoints);
+    this._moteTime = 0;
+
+    // 2. Transient Chalk-Dust & Electrical Scorch-Smoke Sprite Pool
+    this._dustTex = buildDustPuffTexture();
+    this._dustPuffs = Array.from({ length: MAX_DUST_PUFFS }, () => {
+      const mat = new THREE.SpriteMaterial({
+        map: this._dustTex,
+        color: 0xe6e1d6,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const spr = new THREE.Sprite(mat);
+      spr.visible = false;
+      this.scene.add(spr);
+      return {
+        sprite: spr,
+        mat,
+        active: false,
+        life: 0,
+        maxLife: 0.6,
+        x: 0, y: 0, z: 0,
+        vx: 0, vy: 0, vz: 0,
+        startScale: 0.08,
+        endScale: 0.32,
+        peakAlpha: 0.24,
+        buoyancy: 0.15,
+        drag: 2.8,
+      };
+    });
+    this._dustCursor = 0;
+  }
+
+  /**
+   * Emits a subtle, realistic puff of gym chalk dust (medball hits / floor slams)
+   * or dark charcoal electrical scorch smoke (robot explosion).
+   */
+  emitDustPuff(worldPos, intensity = 0.7, isSmoke = false) {
+    if (!worldPos || !this._dustPuffs) return;
+    const ox = worldPos[0];
+    const oy = worldPos[1];
+    const oz = Math.max(0.03, worldPos[2]);
+    const inten = clamp(intensity, 0.2, 1.3);
+    const count = isSmoke ? 12 : clamp(Math.round(4 + inten * 5), 4, 10);
+
+    for (let k = 0; k < count; k++) {
+      const p = this._dustPuffs[this._dustCursor];
+      this._dustCursor = (this._dustCursor + 1) % MAX_DUST_PUFFS;
+      const az = Math.random() * Math.PI * 2;
+      const radSpd = isSmoke
+        ? (0.25 + Math.random() * 0.75) * inten
+        : (0.35 + Math.random() * 0.85) * inten;
+
+      p.active = true;
+      p.maxLife = isSmoke ? (1.05 + Math.random() * 0.95) : (0.36 + Math.random() * 0.34);
+      p.life = p.maxLife;
+      p.x = ox + (Math.random() - 0.5) * (isSmoke ? 0.22 : 0.10);
+      p.y = oy + (Math.random() - 0.5) * (isSmoke ? 0.22 : 0.10);
+      p.z = oz + Math.random() * (isSmoke ? 0.14 : 0.06);
+      p.vx = Math.cos(az) * radSpd;
+      p.vy = Math.sin(az) * radSpd;
+      p.vz = isSmoke ? (0.45 + Math.random() * 0.65) : (0.14 + Math.random() * 0.38);
+      p.startScale = isSmoke ? (0.16 + Math.random() * 0.12) : (0.08 + Math.random() * 0.07);
+      p.endScale = isSmoke ? (0.72 + Math.random() * 0.50) : (0.30 + Math.random() * 0.26) * (0.75 + 0.35 * inten);
+      p.peakAlpha = isSmoke ? (0.36 + Math.random() * 0.14) : (0.22 + Math.random() * 0.13) * clamp(inten, 0.45, 1.15);
+      p.buoyancy = isSmoke ? 0.48 : -0.18;
+      p.drag = isSmoke ? 1.85 : 3.4;
+
+      if (isSmoke) {
+        const g = 0.16 + Math.random() * 0.12;
+        p.mat.color.setRGB(g, g * 0.98, g * 0.96);
+      } else {
+        const v = 0.82 + Math.random() * 0.14;
+        p.mat.color.setRGB(v, v * 0.97, v * 0.92);
+      }
+      p.mat.rotation = Math.random() * Math.PI * 2;
+      p.mat.opacity = 0;
+      p.sprite.position.set(p.x, p.y, p.z);
+      p.sprite.scale.set(p.startScale, p.startScale, 1);
+      p.sprite.visible = true;
+    }
+  }
+
+  _updateAtmosphereAndDust(dt) {
+    // 1. Gentle Brownian drift of airborne lab motes
+    if (this._motePoints) {
+      this._moteTime += dt;
+      const t = this._moteTime;
+      const base = this._moteBase;
+      const pos = this._motePos;
+      const ph = this._motePhase;
+      const n = ph.length;
+      for (let i = 0; i < n; i++) {
+        const o = i * 3;
+        const p = ph[i];
+        pos[o] = base[o] + Math.sin(t * 0.28 + p) * 0.18;
+        pos[o + 1] = base[o + 1] + Math.cos(t * 0.23 + p * 1.3) * 0.18;
+        pos[o + 2] = base[o + 2] + Math.sin(t * 0.19 + p * 0.7) * 0.10;
+      }
+      this._motePoints.geometry.attributes.position.needsUpdate = true;
+    }
+
+    // 2. Update transient chalk dust & electrical scorch smoke sprites
+    if (!this._dustPuffs) return;
+    for (const p of this._dustPuffs) {
+      if (!p.active) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.active = false;
+        p.sprite.visible = false;
+        continue;
+      }
+      const drag = Math.exp(-p.drag * dt);
+      p.vx *= drag;
+      p.vy *= drag;
+      p.vz = p.vz * drag + p.buoyancy * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z = Math.max(0.03, p.z + p.vz * dt);
+
+      const age = 1.0 - p.life / p.maxLife; // 0 -> 1
+      const fadeIn = Math.min(1.0, age / 0.14);
+      const fadeOut = Math.pow(1.0 - age, 1.5);
+      const sc = p.startScale + (p.endScale - p.startScale) * Math.pow(age, 0.62);
+      p.sprite.position.set(p.x, p.y, p.z);
+      p.sprite.scale.set(sc, sc, 1);
+      p.mat.opacity = p.peakAlpha * fadeIn * fadeOut;
+    }
+  }
+
+  clearDust() {
+    if (!this._dustPuffs) return;
+    for (const p of this._dustPuffs) {
+      p.active = false;
+      p.life = 0;
+      p.sprite.visible = false;
+    }
+  }
+
+  updateTelemetry(sample) {
+    if (this._telemetryDisplay) {
+      this._telemetryDisplay.pushSample(sample);
+    }
+  }
+
+  resetTelemetry() {
+    if (this._telemetryDisplay) {
+      this._telemetryDisplay.reset();
     }
   }
 
@@ -656,15 +1016,12 @@ export class JugglingStudioRenderer {
     });
     this._arcFlareIdx = 0;
 
-    // 4. Two flickering dynamic point lights illuminating the metallic robot & concrete floor on arcs
-    this._arcLights = [
-      { light: new THREE.PointLight(0xa8ecff, 0, 3.8, 1.8), life: 0, maxLife: 0.09, peak: 7.5 },
-      { light: new THREE.PointLight(0xffb84d, 0, 3.4, 1.8), life: 0, maxLife: 0.11, peak: 5.8 },
-    ];
-    for (const al of this._arcLights) {
-      this.scene.add(al.light);
-    }
-    this._arcLightIdx = 0;
+    // 4. Single shared dynamic FX PointLight for both electric arcs & explosion flash
+    // (cuts idle per-pixel point-light BRDF evaluations across fullscreen pixels by 67%!)
+    this._fxLight = new THREE.PointLight(0xa8ecff, 0, 6.5, 1.8);
+    this.scene.add(this._fxLight);
+    this._fxLightState = { life: 0, maxLife: 0.09, peak: 0, isBlast: false };
+    this._fxLightColorToggle = 0;
   }
 
   _spawnSingleSpark(x, y, z, vx, vy, vz, maxLife, drag, width, temp, canFork, gen) {
@@ -812,16 +1169,18 @@ export class JugglingStudioRenderer {
     fl.mat.opacity = compact ? 0.85 : 0.95;
     fl.sprite.visible = true;
 
-    // Trigger dynamic electric-arc PointLight flash illuminating the chassis & floor
-    const slot = this._arcLights[this._arcLightIdx];
-    this._arcLightIdx = (this._arcLightIdx + 1) % this._arcLights.length;
-    slot.light.position.set(ox, oy, oz + 0.04);
-    slot.maxLife = compact ? (0.055 + Math.random() * 0.035) : (0.075 + Math.random() * 0.065);
-    slot.life = slot.maxLife;
-    slot.peak = compact
-      ? (2.4 + Math.random() * 1.6) * (0.70 + 0.45 * intensity)
-      : (5.2 + Math.random() * 3.8) * (0.65 + 0.55 * intensity);
-    slot.light.intensity = slot.peak;
+    // Trigger shared dynamic electric-arc PointLight flash (unless blast flash is currently active)
+    if (!this._fxLightState.isBlast || this._fxLightState.life <= 0) {
+      this._fxLight.position.set(ox, oy, oz + 0.04);
+      this._fxLight.color.setHex((this._fxLightColorToggle++ & 1) === 0 ? 0xa8ecff : 0xffb84d);
+      this._fxLightState.maxLife = compact ? (0.055 + Math.random() * 0.035) : (0.075 + Math.random() * 0.065);
+      this._fxLightState.life = this._fxLightState.maxLife;
+      this._fxLightState.peak = compact
+        ? (2.4 + Math.random() * 1.6) * (0.70 + 0.45 * intensity)
+        : (5.2 + Math.random() * 3.8) * (0.65 + 0.55 * intensity);
+      this._fxLightState.isBlast = false;
+      this._fxLight.intensity = this._fxLightState.peak;
+    }
   }
 
   clearSparks() {
@@ -834,9 +1193,10 @@ export class JugglingStudioRenderer {
       fl.life = 0;
       fl.sprite.visible = false;
     }
-    for (const al of this._arcLights) {
-      al.life = 0;
-      al.light.intensity = 0;
+    if (this._fxLight) {
+      this._fxLightState.life = 0;
+      this._fxLightState.isBlast = false;
+      this._fxLight.intensity = 0;
     }
   }
 
@@ -1074,15 +1434,19 @@ export class JugglingStudioRenderer {
     }
 
     // Flickering dynamic electric arc point lights
-    for (const al of this._arcLights) {
-      if (al.life > 0) {
-        al.life = Math.max(0, al.life - dt);
-        const u = al.life / al.maxLife;
-        const flicker = 0.50 + 0.50 * Math.random();
-        al.light.intensity = al.peak * u * u * flicker;
-      } else if (al.light.intensity > 0) {
-        al.light.intensity = 0;
+    // Flickering shared dynamic electric arc / blast point light
+    const fxs = this._fxLightState;
+    if (fxs && fxs.life > 0) {
+      fxs.life = Math.max(0, fxs.life - dt);
+      const u = fxs.life / fxs.maxLife;
+      const flicker = fxs.isBlast ? 1.0 : (0.50 + 0.50 * Math.random());
+      this._fxLight.intensity = fxs.peak * u * u * flicker;
+      if (fxs.life <= 0) {
+        fxs.isBlast = false;
+        this._fxLight.intensity = 0;
       }
+    } else if (this._fxLight && this._fxLight.intensity > 0) {
+      this._fxLight.intensity = 0;
     }
   }
 
@@ -1093,10 +1457,6 @@ export class JugglingStudioRenderer {
     this._shakeTime = 0;
     this._shakeDur = 0.22;
     this._shakeAmp = 0.032;
-
-    // Brief warm electrical flash light on detonation (no cheesy spheres/rings!)
-    this._blastLight = new THREE.PointLight(0xffbe66, 0, 8.0, 1.8);
-    this.scene.add(this._blastLight);
   }
 
   triggerExplosion(originPos) {
@@ -1113,8 +1473,18 @@ export class JugglingStudioRenderer {
     this._shakeTime = this._shakeDur;
     this._shakeAmp = 0.032;
 
-    this._blastLight.position.set(ox, oy, oz + 0.22);
-    this._blastLight.intensity = 13.0;
+    if (this._fxLight) {
+      this._fxLight.position.set(ox, oy, oz + 0.22);
+      this._fxLight.color.setHex(0xffbe66);
+      this._fxLightState.maxLife = 0.26;
+      this._fxLightState.life = 0.26;
+      this._fxLightState.peak = 15.0;
+      this._fxLightState.isBlast = true;
+      this._fxLight.intensity = 15.0;
+    }
+
+    // Brief dark electrical-scorch smoke plume rising from the short-circuited chassis
+    this.emitDustPuff([ox, oy, oz + 0.08], 1.15, true);
 
     // Massive multi-jet incandescent spark eruption + crackling electric arcs across the chassis!
     for (let j = 0; j < 5; j++) {
@@ -1227,7 +1597,12 @@ export class JugglingStudioRenderer {
     this._explodeElapsed = 0;
     this._debris = [];
     this._shakeTime = 0;
-    if (this._blastLight) this._blastLight.intensity = 0;
+    if (this._fxLight) {
+      this._fxLightState.life = 0;
+      this._fxLightState.isBlast = false;
+      this._fxLight.intensity = 0;
+    }
+    this.clearDust();
   }
 
   _updateExplosion(dt) {
@@ -1238,14 +1613,6 @@ export class JugglingStudioRenderer {
 
     this._explodeElapsed += dt;
     const t = this._explodeElapsed;
-
-    // Brief electrical flash decay (0 -> 0.24s)
-    if (t < 0.24) {
-      const u = t / 0.24;
-      this._blastLight.intensity = 13.0 * (1.0 - u) * (1.0 - u);
-    } else if (this._blastLight.intensity > 0) {
-      this._blastLight.intensity = 0;
-    }
 
     // Secondary short-circuit spark sprays popping off flying severed joints during the first 0.52s
     if (t < 0.52 && this._debris.length > 0) {
@@ -1420,7 +1787,7 @@ export class JugglingStudioRenderer {
     }
   }
 
-  buildFromManifest(sceneManifest, stlBuffersMap) {
+  buildFromManifest(sceneManifest, stlBuffersMap, robotLods = null) {
     this.nbody = sceneManifest.nbody;
     this.bodyGroups = new Array(this.nbody);
     this.robotBodyIds = [];
@@ -1437,6 +1804,8 @@ export class JugglingStudioRenderer {
 
       if (b.name === 'pelvis') this.pelvisBodyId = b.id;
       if (b.name === 'head_link') this.headBodyId = b.id;
+      if (b.name === 'left_ankle_roll_link') this.leftFootBodyId = b.id;
+      if (b.name === 'right_ankle_roll_link') this.rightFootBodyId = b.id;
       if (b.name.startsWith('ball_')) this.ballBodyIds.push(b.id);
       if (b.name === 'med_ball') this.medBallBodyId = b.id;
       if (b.id >= 1 && b.name !== 'world' && !b.name.startsWith('ball_') && b.name !== 'med_ball') {
@@ -1453,33 +1822,82 @@ export class JugglingStudioRenderer {
     }
 
     if (this.headBodyId >= 0) {
-      const barGeo = new THREE.BoxGeometry(0.022, 0.172, 0.020);
-      const barMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.4, metalness: 0.6 });
-      const bar = new THREE.Mesh(barGeo, barMat);
-      bar.position.set(0.058, 0.0, 0.140);
-      this.bodyGroups[this.headBodyId].add(bar);
+      this.bodyGroups[this.headBodyId].add(buildStereoCameraRigMesh());
+    }
 
-      const lensGeo = new THREE.CylinderGeometry(0.008, 0.008, 0.010, 16);
-      lensGeo.rotateZ(Math.PI / 2);
-      const ledMat = new THREE.MeshStandardMaterial({
-        color: 0x22d3ee,
-        emissive: 0x22d3ee,
-        emissiveIntensity: 1.4,
-        roughness: 0.2,
-      });
-      for (const yOff of [0.078, -0.078]) {
-        const lens = new THREE.Mesh(lensGeo, ledMat);
-        lens.position.set(0.068, yOff, 0.140);
-        this.bodyGroups[this.headBodyId].add(lens);
+    // Build combined indexed Render + Shadow-Proxy BufferGeometries from offline QEM LOD bundle!
+    // (Cuts robot vertex submissions by ~90% in color pass & ~97% in shadow pass, zero startup smoothing!)
+    const geomCache = new Map();
+    const shadowRangeByMesh = new Map();
+    const lodMeshes = robotLods && robotLods.manifest && robotLods.manifest.meshes ? robotLods.manifest.meshes : null;
+    const lodBuf = robotLods && robotLods.buffer ? robotLods.buffer : null;
+    let stlLoader = null;
+
+    for (const [fname, u8] of stlBuffersMap.entries()) {
+      const entry = lodMeshes && lodBuf ? lodMeshes[fname] : null;
+      if (entry && entry.renderVertCount > 0 && entry.renderIdxCount > 0) {
+        const rv = entry.renderVertCount;
+        const ri = entry.renderIdxCount;
+        const sv = entry.shadowVertCount || 0;
+        const si = entry.shadowIdxCount || 0;
+        const totalV = rv + sv;
+
+        const rPos = new Float32Array(lodBuf, entry.renderPosOff, rv * 3);
+        const rNorm = new Float32Array(lodBuf, entry.renderNormOff, rv * 3);
+        const rIdx = new Uint16Array(lodBuf, entry.renderIdxOff, ri);
+
+        const posAll = new Float32Array(totalV * 3);
+        const normAll = new Float32Array(totalV * 3);
+        posAll.set(rPos, 0);
+        normAll.set(rNorm, 0);
+
+        const idxAll = totalV > 65535 ? new Uint32Array(ri + si) : new Uint16Array(ri + si);
+        idxAll.set(rIdx, 0);
+
+        if (sv > 0 && si > 0) {
+          const sPos = new Float32Array(lodBuf, entry.shadowPosOff, sv * 3);
+          const sIdx = new Uint16Array(lodBuf, entry.shadowIdxOff, si);
+          posAll.set(sPos, rv * 3);
+          for (let k = 0; k < sv; k++) {
+            normAll[(rv + k) * 3 + 2] = 1.0; // dummy unit normal for shadow-only vertices
+          }
+          for (let k = 0; k < si; k++) {
+            idxAll[ri + k] = sIdx[k] + rv;
+          }
+          shadowRangeByMesh.set(fname, { renderCount: ri, shadowStart: ri, shadowCount: si });
+        }
+
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(posAll, 3));
+        geo.setAttribute('normal', new THREE.BufferAttribute(normAll, 3));
+        geo.setIndex(new THREE.BufferAttribute(idxAll, 1));
+        geo.setDrawRange(0, ri);
+        geo.computeBoundingBox();
+        geo.computeBoundingSphere();
+        geomCache.set(fname, geo);
+      } else {
+        if (!stlLoader) stlLoader = new STLLoader();
+        const ab = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+        const geo = stlLoader.parse(ab);
+        if (HERO_SMOOTH_MESHES.has(fname)) {
+          smoothCreaseNormals(geo, 42);
+        }
+        geomCache.set(fname, geo);
       }
     }
 
-    const stlLoader = new STLLoader();
-    const geomCache = new Map();
-    for (const [fname, u8] of stlBuffersMap.entries()) {
-      const ab = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
-      geomCache.set(fname, stlLoader.parse(ab));
-    }
+    const robotPalette = createRobotMaterialPalette(this._isCoarseMobile);
+    const floorTex = buildConcreteFloorTextures(this._isCoarseMobile);
+    const floorMat = new THREE.MeshStandardMaterial({
+      map: floorTex.map,
+      roughnessMap: floorTex.roughnessMap,
+      normalMap: floorTex.normalMap,
+      normalScale: new THREE.Vector2(0.52, 0.52),
+      roughness: 1.0,
+      metalness: 0.07,
+      envMapIntensity: 0.92,
+      vertexColors: true, // baked perimeter baseboard Ambient Occlusion!
+    });
 
     for (const g of sceneManifest.geoms) {
       // CrossFit Wall Ball XPBD soft-body replaces the legacy rigid purple sphere & white stripe!
@@ -1488,21 +1906,31 @@ export class JugglingStudioRenderer {
       if (g.type === 'mesh') {
         geo = geomCache.get(g.meshFile) || null;
       } else if (g.type === 'plane') {
-        geo = new THREE.PlaneGeometry(36, 36);
+        geo = buildFloorGeometryWithAO();
       } else if (g.type === 'sphere') {
-        geo = new THREE.SphereGeometry(g.size[0], 28, 22);
+        geo = new THREE.SphereGeometry(g.size[0], 24, 18);
       } else if (g.type === 'cylinder') {
-        geo = new THREE.CylinderGeometry(g.size[0], g.size[0], g.size[1] * 2, 32);
+        geo = new THREE.CylinderGeometry(g.size[0], g.size[0], g.size[1] * 2, 24);
         geo.rotateX(Math.PI / 2);
       } else if (g.type === 'capsule') {
-        geo = new THREE.CapsuleGeometry(g.size[0], g.size[1] * 2, 12, 20);
+        geo = new THREE.CapsuleGeometry(g.size[0], g.size[1] * 2, 10, 16);
         geo.rotateX(Math.PI / 2);
       } else if (g.type === 'box') {
         geo = new THREE.BoxGeometry(g.size[0] * 2, g.size[1] * 2, g.size[2] * 2);
       }
       if (!geo) continue;
 
-      const mStudio = new THREE.Mesh(geo, makeStudioMaterial(g));
+      let mat;
+      if (g.name === 'floor') {
+        mat = floorMat;
+      } else if (g.name.startsWith('ball_')) {
+        const mIdx = parseInt(g.name.slice(5), 10);
+        mat = buildJugglingBallMaterial(g.rgba, Number.isFinite(mIdx) ? mIdx : 0);
+      } else {
+        mat = pickRobotMaterial(g, robotPalette);
+      }
+
+      const mStudio = new THREE.Mesh(geo, mat);
       mStudio.position.set(g.pos[0], g.pos[1], g.pos[2]);
       mStudio.quaternion.set(g.quat[1], g.quat[2], g.quat[3], g.quat[0]);
       if (g.type === 'plane') {
@@ -1510,6 +1938,16 @@ export class JugglingStudioRenderer {
       } else {
         mStudio.castShadow = true;
         mStudio.receiveShadow = true;
+        // Switch draw range to ultra-compact Shadow Proxy LOD (~16k tris total!) during key-light shadow pass
+        const sRange = g.meshFile ? shadowRangeByMesh.get(g.meshFile) : null;
+        if (sRange) {
+          mStudio.onBeforeShadow = (_r, _o, _c, _sc, geom) => {
+            geom.setDrawRange(sRange.shadowStart, sRange.shadowCount);
+          };
+          mStudio.onAfterShadow = (_r, _o, _c, _sc, geom) => {
+            geom.setDrawRange(0, sRange.renderCount);
+          };
+        }
       }
       this.bodyGroups[g.bodyId].add(mStudio);
     }
@@ -1607,9 +2045,9 @@ export class JugglingStudioRenderer {
     }
 
     this.ballTrails = this.ballBodyIds.map((_, idx) =>
-      this._createTrail(TRAIL_LEN, BALL_TRAIL_COLORS[idx % BALL_TRAIL_COLORS.length], 0.65)
+      this._createTrail(TRAIL_LEN, BALL_TRAIL_COLORS[idx % BALL_TRAIL_COLORS.length], 0.42, 0.0052)
     );
-    this.medTrail = this._createTrail(MED_TRAIL_LEN, 0xc27a52, 0.45);
+    this.medTrail = this._createTrail(MED_TRAIL_LEN, 0xd18a5c, 0.30, 0.011);
 
     // Hybrid MuJoCo + XPBD CrossFit Wall Ball (charcoal & terracotta stitched vinyl, 24 cm dia)
     if (this.medBallSoft) {
@@ -1625,6 +2063,7 @@ export class JugglingStudioRenderer {
     this.medBallSoft.lumpScale = 0.70 * 0.85;
     this.medBallSoft.rebuildRestShape();
     this.medBallSoft.mesh.visible = false;
+    this.medBallSoft.mesh.frustumCulled = false;
     this.scene.add(this.medBallSoft.mesh);
     this._medMassRendered = 1.0;
     this._medWasActive = false;
@@ -1653,6 +2092,37 @@ export class JugglingStudioRenderer {
         this._medCapsules.push({ ax: 0, ay: 0, az: 0, bx: 0, by: 0, bz: 0, r });
       }
     }
+
+    // Pre-compile all WebGL shaders (medball, sparks, arcs, dust, contact AO) ONCE during boot
+    // so the first medball launch / first impact NEVER triggers a ~180 ms Metal PSO compile hitch!
+    this.prewarmShaders();
+  }
+
+  prewarmShaders() {
+    const saved = [];
+    const showTmp = (obj) => {
+      if (!obj) return;
+      saved.push([obj, obj.visible]);
+      obj.visible = true;
+    };
+    showTmp(this.medBallSoft && this.medBallSoft.mesh);
+    showTmp(this._aoPelvis);
+    showTmp(this._aoLeftFoot);
+    showTmp(this._aoRightFoot);
+    showTmp(this._aoMedBall);
+    if (this._aoBalls && this._aoBalls[0]) showTmp(this._aoBalls[0]);
+    if (this._arcFlares && this._arcFlares[0]) showTmp(this._arcFlares[0].sprite);
+    if (this._dustPuffs && this._dustPuffs[0]) showTmp(this._dustPuffs[0].sprite);
+    const prevSparkCnt = this._sparkMesh ? this._sparkMesh.geometry.drawRange.count : 0;
+    const prevArcCnt = this._arcMesh ? this._arcMesh.geometry.drawRange.count : 0;
+    if (this._sparkMesh) this._sparkMesh.geometry.setDrawRange(0, 6);
+    if (this._arcMesh) this._arcMesh.geometry.setDrawRange(0, 6);
+    try {
+      this.renderer.compile(this.scene, this.camera);
+    } catch (_) {}
+    if (this._sparkMesh) this._sparkMesh.geometry.setDrawRange(0, prevSparkCnt);
+    if (this._arcMesh) this._arcMesh.geometry.setDrawRange(0, prevArcCnt);
+    for (const [obj, vis] of saved) obj.visible = vis;
   }
 
   setMedBallMass(massKg) {
@@ -1771,8 +2241,27 @@ export class JugglingStudioRenderer {
 
   renderStudio(prevXpos, currXpos, prevXquat, currXquat, alpha, fxSpeed = 1.0) {
     const now = performance.now();
-    const dt = Math.min(Math.max((now - this._lastRenderMs) / 1000, 0.001), 0.05);
+    const rawDtMs = now - this._lastRenderMs;
+    const dt = Math.min(Math.max(rawDtMs / 1000, 0.001), 0.05);
     this._lastRenderMs = now;
+
+    // Gentle adaptive DPR controller (outlier-clamped so a single tab-switch/GC pause never resizes!)
+    if (!this._dprLocked && rawDtMs > 1 && rawDtMs < 120) {
+      const clampedMs = Math.min(rawDtMs, 36.0);
+      this._frameMsEma = 0.94 * this._frameMsEma + 0.06 * clampedMs;
+      this._dprAdjustCooldown -= dt;
+      if (this._dprAdjustCooldown <= 0) {
+        if (this._frameMsEma > 19.5 && this._curDpr > this._minDpr + 0.01) {
+          this._curDpr = Math.max(this._minDpr, Math.round((this._curDpr - 0.125) * 8) / 8);
+          this.renderer.setPixelRatio(this._curDpr);
+          this._dprAdjustCooldown = 2.0;
+        } else if (this._frameMsEma < 11.5 && this._curDpr < this._maxDpr - 0.01) {
+          this._curDpr = Math.min(this._maxDpr, Math.round((this._curDpr + 0.125) * 8) / 8);
+          this.renderer.setPixelRatio(this._curDpr);
+          this._dprAdjustCooldown = 4.0;
+        }
+      }
+    }
 
     for (let bi = 0; bi < this.nbody; bi++) {
       // Once blown apart, severed robot parts follow independent ballistic debris physics!
@@ -1813,8 +2302,34 @@ export class JugglingStudioRenderer {
     }
     this._updateMedBallSoft(prevXpos, currXpos, dt, fxSpeed);
     this._applyCameraPose();
+
+    // Keep tight texel-snapped 3/4 cross-key shadow frustum locked onto the juggling robot (zero shadow swimming!)
+    if (this._keyLight && this._keyTarget) {
+      const snap = 0.02;
+      const sx = Math.round(this.centerX / snap) * snap;
+      const sy = Math.round(this.centerY / snap) * snap;
+      this._keyTarget.position.set(sx, sy, 0.85);
+      this._keyLight.position.set(sx + 2.9, sy + 2.8, 5.4);
+    }
+    this._updateContactShadows();
+
+    // Update silky camera-facing tapered motion ribbons
+    const cx = this.camera.position.x;
+    const cy = this.camera.position.y;
+    const cz = this.camera.position.z;
+    for (let i = 0; i < this.ballTrails.length; i++) {
+      this._updateRibbonTrail(this.ballTrails[i], cx, cy, cz);
+    }
+    if (this.medTrail) {
+      this._updateRibbonTrail(this.medTrail, cx, cy, cz);
+    }
+
     if (fxSpeed > 0) {
       this._updateSparks(dt * fxSpeed);
+      this._updateAtmosphereAndDust(dt * fxSpeed);
+    }
+    if (this._telemetryDisplay) {
+      this._telemetryDisplay.renderIfDue(now);
     }
     this.renderer.render(this.scene, this.camera);
   }
@@ -1833,7 +2348,7 @@ export class JugglingStudioRenderer {
 
   setCameraPreset(preset) {
     const presets = {
-      default: { yaw: -0.56, pitch: 0.11, dist: 2.68, z: 0.98 },
+      default: { yaw: -0.56, pitch: 0.11, dist: 2.82, z: 0.94 },
       front:   { yaw:  0.00, pitch: 0.08, dist: 2.60, z: 0.98 },
       side:    { yaw: -1.57, pitch: 0.08, dist: 2.55, z: 0.98 },
       hands:   { yaw: -0.48, pitch: 0.12, dist: 1.32, z: 1.04 },
